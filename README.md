@@ -67,6 +67,10 @@ through a client-side custom renderer cannot be.
 Use `bluemap-5.12-mc1.20-6-forge.jar`; the unqualified
 `bluemap-5.12-forge.jar` targets newer Minecraft versions.
 
+Newer BlueMap builds for Minecraft 1.20.1 load as well. BlueMap 5.13 changed
+its built-in webserver, so the BETA same-port live updates do not register
+there and player movement uses JSON polling.
+
 ## Install
 
 1. Build with `gradlew.bat build` on Windows or `./gradlew build` elsewhere.
