@@ -280,11 +280,16 @@ final class BlueMapPlayerModelsServer {
             }
             source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
+        JsonObject geoModels = GeckoLibModels.browserMappings();
         String script = "window.__blueMapPlayerModelsDefaults = "
             + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n"
             + "window.__blueMapPlayerModelsLocks = "
             + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n"
-            + entityAliasScript() + source;
+            + entityAliasScript()
+            + (geoModels.size() == 0
+                ? ""
+                : "window.__blueMapPlayerModelsGeoModels = " + GSON.toJson(geoModels) + ";\n")
+            + source;
         byte[] content = script.getBytes(StandardCharsets.UTF_8);
         String hash = HexFormat.of().formatHex(sha256().digest(content), 0, 8);
         String fileName = "player-models-" + WEB_ASSET_VERSION + "-" + hash + ".js";
@@ -622,9 +627,16 @@ final class BlueMapPlayerModelsServer {
         return rules;
     }
 
-    /** Whether the browser can draw this resolved model key with a real model. */
+    /**
+     * Whether the browser can draw this resolved model key with a real model: a baked
+     * layer, a baked per-variant layer such as {@code minecraft:boat/oak}, or a geo model.
+     */
     private static boolean hasEntityModel(String modelKey) {
-        return BAKED_ENTITY_MODELS.contains(modelKey);
+        if (BAKED_ENTITY_MODELS.contains(modelKey) || GeckoLibModels.hasGeoModel(modelKey)) {
+            return true;
+        }
+        String variantPrefix = modelKey + "/";
+        return BAKED_ENTITY_MODELS.stream().anyMatch(key -> key.startsWith(variantPrefix));
     }
 
     private static Set<String> bakedEntityModelKeys() {
@@ -1236,6 +1248,7 @@ final class BlueMapPlayerModelsServer {
             Map<String, String> textures = new TreeMap<>();
             Map<String, String> metadata = new TreeMap<>();
             Map<String, String> atlases = new TreeMap<>();
+            Map<String, String> geo = new TreeMap<>();
 
             try (MultiPackResourceManager resources =
                      new MultiPackResourceManager(PackType.CLIENT_RESOURCES, packs)) {
@@ -1285,9 +1298,17 @@ final class BlueMapPlayerModelsServer {
                     textures,
                     metadata
                 );
+                publishResources(
+                    resources.listResources("geo", id -> id.getPath().endsWith(".geo.json")),
+                    "geo/",
+                    ".geo.json",
+                    "json",
+                    objectsRoot,
+                    geo
+                );
             }
 
-            String generation = resourceGeneration(models, textures, metadata, atlases);
+            String generation = resourceGeneration(models, textures, metadata, atlases, geo);
             writeResourceManifest(
                 safeRoot,
                 new ResourceManifest(
@@ -1296,18 +1317,21 @@ final class BlueMapPlayerModelsServer {
                     models,
                     textures,
                     metadata,
-                    atlases
+                    atlases,
+                    geo.isEmpty() ? null : geo
                 )
             );
+            GeckoLibModels.setPublishedModels(geo.keySet());
             // ponytail: immutable orphan objects stay cached; prune if web-root growth becomes measurable.
             LOGGER.info(
                 "Published client-resource manifest {} with {} model(s), {} texture(s), "
-                    + "{} metadata file(s), and {} atlas file(s)",
+                    + "{} metadata file(s), {} atlas file(s), and {} geo model(s)",
                 generation,
                 models.size(),
                 textures.size(),
                 metadata.size(),
-                atlases.size()
+                atlases.size(),
+                geo.size()
             );
         } catch (IOException | RuntimeException exception) {
             LOGGER.warn("Failed to publish client resources; keeping the previous manifest", exception);
@@ -1654,7 +1678,8 @@ final class BlueMapPlayerModelsServer {
         Map<String, String> models,
         Map<String, String> textures,
         Map<String, String> metadata,
-        Map<String, String> atlases
+        Map<String, String> atlases,
+        Map<String, String> geo
     ) throws IOException {
         MessageDigest digest = sha256();
         digest.update(("format\0" + RESOURCE_MANIFEST_FORMAT + "\0").getBytes(StandardCharsets.UTF_8));
@@ -1662,6 +1687,9 @@ final class BlueMapPlayerModelsServer {
         updateResourceDigest(digest, "textures", textures);
         updateResourceDigest(digest, "metadata", metadata);
         updateResourceDigest(digest, "atlases", atlases);
+        if (!geo.isEmpty()) {
+            updateResourceDigest(digest, "geo", geo);
+        }
         return HexFormat.of().formatHex(digest.digest());
     }
 
@@ -1992,7 +2020,8 @@ final class BlueMapPlayerModelsServer {
         Map<String, String> models,
         Map<String, String> textures,
         Map<String, String> metadata,
-        Map<String, String> atlases
+        Map<String, String> atlases,
+        Map<String, String> geo
     ) {}
 
     private static final class PlayerData {

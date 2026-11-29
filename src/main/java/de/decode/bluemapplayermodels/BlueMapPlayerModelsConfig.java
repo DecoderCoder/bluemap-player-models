@@ -26,6 +26,7 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.ConfigValue<List<? extends String>> EXCLUDED_TYPES;
     private static final ForgeConfigSpec.BooleanValue REQUIRE_MODEL;
     private static final ForgeConfigSpec.ConfigValue<List<? extends String>> MODEL_ALIASES;
+    private static final ForgeConfigSpec.ConfigValue<List<? extends String>> GEO_MODELS;
 
     static final ForgeConfigSpec SPEC;
 
@@ -96,6 +97,14 @@ final class BlueMapPlayerModelsConfig {
         )
             .defineListAllowEmpty("modelAliases", List.of(), String.class::isInstance);
         BUILDER.pop();
+        BUILDER.comment("GeckoLib entity models published from geo/**/*.geo.json resources.").push("geckolib");
+        GEO_MODELS = BUILDER.comment(
+            "Entity type to geo model and optional texture, overriding the conventional guess",
+            "<ns>:geo/<path>.geo.json or <ns>:geo/entity/<path>.geo.json with <ns>:textures/entity/<path>.png.",
+            "Format: \"<entity>=<ns>:geo/<file>.geo.json[,<ns>:textures/<file>.png]\". Malformed entries are skipped."
+        )
+            .defineListAllowEmpty(List.of("geoModels"), List::of, entry -> entry instanceof String);
+        BUILDER.pop();
         SPEC = BUILDER.build();
     }
 
@@ -136,6 +145,10 @@ final class BlueMapPlayerModelsConfig {
         defaults.addProperty("playerRefreshMs", PLAYER_REFRESH_MS.get());
         defaults.addProperty("entityRefreshMs", ENTITY_REFRESH_MS.get());
         return defaults;
+    }
+
+    static List<? extends String> geoModels() {
+        return GEO_MODELS.get();
     }
 
     static int unloadedEntityLimit() {

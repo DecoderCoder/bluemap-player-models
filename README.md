@@ -136,6 +136,36 @@ server and cannot be overridden in the browser. Data previously saved for
 offline players is not published and is dropped from the saved state on the
 next start.
 
+## GeckoLib models
+
+GeckoLib geometry files (`assets/<ns>/geo/**/*.geo.json`) from the same resource
+stack are published with the other client resources and listed under `geo` in
+the resource manifest. The browser bakes the first `minecraft:geometry` entry
+(format 1.12.0 layout: bone pivots, rotations, and parents; cube origin, size,
+pivot, rotation, inflate, mirror; box and per-face UV) into a static bind-pose
+mesh, following GeckoLib 4's 1.20.1 model factory and renderer. An entity uses
+the baked vanilla model if one exists, else a GeckoLib model, else the fallback
+box. A geo file that fails to load or parse falls back to the box.
+
+GeckoLib mods choose model and texture in code, so the add-on first tries
+`<ns>:geo/<path>.geo.json` and `<ns>:geo/entity/<path>.geo.json` for entity
+type `<ns>:<path>`, with the texture `<ns>:textures/entity/<path>.png` or the
+conventional entity texture. Other layouts need an entry in the `geckolib`
+section's `geoModels` list:
+
+```toml
+[geckolib]
+geoModels = ["examplemod:beast=examplemod:geo/mobs/beast.geo.json,examplemod:textures/mobs/beast.png"]
+```
+
+The texture part is optional; malformed entries are skipped with one warning.
+Configured entries override built-in mappings, which cover Untitled Duck Mod's
+`untitledduckmod:duck` and `untitledduckmod:goose` while that mod is loaded.
+
+Limits: no animations, no per-entity variants (one texture per entity type,
+e.g. the default mallard and goose, not females, breeds, or ducklings), no baby
+scaling, and no GeckoLib render layers or custom bone renderers.
+
 ## BETA same-port live updates
 
 Real-time movement is enabled by default. Turn off the `BETA` switch in the
