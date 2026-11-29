@@ -101,6 +101,21 @@ The `entities` section is server-side. `unloadedEntityLimit` (default 256,
 recently seen are dropped first. They are saved with logout snapshots and
 dropped once their chunk loads without them.
 
+Also in `entities`, applied before the 128-per-world live cap and to remembered
+entities:
+
+- `excludedTypes` (default empty): entity ids never published, exact or as a
+  namespace wildcard, e.g. `["adpother:purified_air", "somemod:*"]`.
+- `requireModel` (default `false`): publish only types drawn with a bundled
+  model (after aliases); everything else, such as items and modded mobs, is
+  hidden instead of shown as a box.
+- `modelAliases` (default empty): `"type=model"` or `"type=model;texture"`
+  strings that draw a modded type with a bundled model. The texture is the
+  explicit one if given, else the type's own `entity/<path>/<path>`, else the
+  model's. Malformed entries are skipped with a warning. Examples:
+  `"vinery:mule=minecraft:mule"`,
+  `"biomesoplenty:boat=minecraft:boat;biomesoplenty:entity/boat/fir"`.
+
 These are defaults, not locks: settings already saved in a visitor's browser
 take precedence. Clear that site's browser storage to apply new defaults to an
 existing visitor, and restart the server after changing the file.

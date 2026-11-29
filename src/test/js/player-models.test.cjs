@@ -17,6 +17,7 @@ const {
     boxRegions,
     defaultFaceUv,
     entityFamily,
+    entityModelAliases,
     entityModelKeys,
     entityTextureKeys,
     firstAnimationFrame,
@@ -343,6 +344,33 @@ assert.deepEqual(
     entityTextureKeys("example:unknown_beast"),
     ["example:entity/unknown_beast/unknown_beast"]
 );
+const aliases = entityModelAliases({
+    "vinery:mule": {model: "minecraft:mule"},
+    "biomesoplenty:boat": {model: "minecraft:boat", texture: "biomesoplenty:entity/boat/fir"},
+    "example:fish": {model: "minecraft:pufferfish", texture: "../bad"},
+    "example:bad": {model: "not an id"},
+    "Bad Type": {model: "minecraft:cow"}
+});
+assert.deepEqual([...aliases.keys()], ["vinery:mule", "biomesoplenty:boat", "example:fish"]);
+assert.equal(entityModelAliases(null).size, 0);
+assert.equal(entityModelAliases(["vinery:mule=minecraft:mule"]).size, 0);
+assert.deepEqual(entityModelKeys("vinery:mule", aliases), ["minecraft:mule"]);
+assert.deepEqual(entityModelKeys("example:fish", aliases), ["minecraft:pufferfish_big"]);
+assert.deepEqual(entityModelKeys("minecraft:cow", aliases), ["minecraft:cow"]);
+assert.deepEqual(entityTextureKeys("vinery:mule", aliases), [
+    "vinery:entity/mule/mule",
+    "minecraft:entity/horse/mule"
+]);
+assert.deepEqual(entityTextureKeys("biomesoplenty:boat", aliases), [
+    "biomesoplenty:entity/boat/fir",
+    "biomesoplenty:entity/boat/boat",
+    "minecraft:entity/boat/oak"
+]);
+assert.deepEqual(entityTextureKeys("example:fish", aliases), [
+    "example:entity/fish/fish",
+    "minecraft:entity/fish/pufferfish"
+]);
+assert.deepEqual(entityTextureKeys("minecraft:cow", aliases), ["minecraft:entity/cow/cow"]);
 assert.equal(normalizeResourceId("item/diamond_sword"), "minecraft:item/diamond_sword");
 assert.equal(normalizeResourceId("example:item/hammer"), "example:item/hammer");
 assert.equal(normalizeResourceId("../secret"), null);

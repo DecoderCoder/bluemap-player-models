@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import com.mojang.authlib.properties.Property;
 import com.mojang.logging.LogUtils;
 import de.bluecolored.bluemap.api.AssetStorage;
@@ -131,6 +132,7 @@ final class BlueMapPlayerModelsServer {
         "^\\s*data\\s*:\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s#]+))\\s*(?:#.*)?$"
     );
     private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
+    private static final Set<String> BAKED_ENTITY_MODELS = bakedEntityModelKeys();
     private static final Pattern PROFILE_UUID = Pattern.compile(
         "([0-9a-fA-F]{8})([0-9a-fA-F]{4})([0-9a-fA-F]{4})"
             + "([0-9a-fA-F]{4})([0-9a-fA-F]{12})"
@@ -147,6 +149,8 @@ final class BlueMapPlayerModelsServer {
     private final Map<UUID, Long> skinRetryAt = new ConcurrentHashMap<>();
     private final ExecutorService skinExecutor = daemonExecutor("bluemap-player-models-skin", 2);
     private final ExecutorService publicationExecutor = daemonExecutor("bluemap-player-models-publish", 1);
+
+    private static volatile EntityTypeRules entityTypeRules;
 
     private volatile BlueMapAPI blueMap;
     private volatile long apiGeneration;
@@ -279,7 +283,8 @@ final class BlueMapPlayerModelsServer {
         String script = "window.__blueMapPlayerModelsDefaults = "
             + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n"
             + "window.__blueMapPlayerModelsLocks = "
-            + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n" + source;
+            + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n"
+            + entityAliasScript() + source;
         byte[] content = script.getBytes(StandardCharsets.UTF_8);
         String hash = HexFormat.of().formatHex(sha256().digest(content), 0, 8);
         String fileName = "player-models-" + WEB_ASSET_VERSION + "-" + hash + ".js";
@@ -533,6 +538,8 @@ final class BlueMapPlayerModelsServer {
 
         int unloadedLimit = BlueMapPlayerModelsConfig.unloadedEntityLimit();
         long now = System.currentTimeMillis();
+        EntityTypeRules rules = entityTypeRules();
+        entityCache.removeIf(data -> !rules.publishes(data.type));
         Set<String> mappedWorlds = api.getMaps().stream()
             .map(map -> map.getWorld().getId())
             .collect(java.util.stream.Collectors.toSet());
@@ -553,6 +560,10 @@ final class BlueMapPlayerModelsServer {
                     break;
                 }
                 if (entity instanceof ServerPlayer || entity.isRemoved() || !entity.isAlive()) {
+                    continue;
+                }
+                var type = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+                if (type == null || !rules.publishes(type.toString())) {
                     continue;
                 }
                 boolean cacheable = unloadedLimit > 0 && persistsWhileUnloaded(entity);
@@ -590,6 +601,66 @@ final class BlueMapPlayerModelsServer {
         }
         entitiesByWorld = Map.copyOf(snapshot);
         storeEntityState(unloadedLimit, now);
+    }
+
+    /** Current entity type rules, rebuilt when the {@code entities} config section changes. */
+    private static EntityTypeRules entityTypeRules() {
+        List<? extends String> excluded = BlueMapPlayerModelsConfig.excludedEntityTypes();
+        boolean requireModel = BlueMapPlayerModelsConfig.requireEntityModel();
+        List<? extends String> aliases = BlueMapPlayerModelsConfig.entityModelAliases();
+        EntityTypeRules rules = entityTypeRules;
+        if (rules == null || !rules.sameSource(excluded, requireModel, aliases)) {
+            rules = EntityTypeRules.of(
+                excluded,
+                requireModel,
+                aliases,
+                BlueMapPlayerModelsServer::hasEntityModel,
+                LOGGER::warn
+            );
+            entityTypeRules = rules;
+        }
+        return rules;
+    }
+
+    /** Whether the browser can draw this resolved model key with a real model. */
+    private static boolean hasEntityModel(String modelKey) {
+        return BAKED_ENTITY_MODELS.contains(modelKey);
+    }
+
+    private static Set<String> bakedEntityModelKeys() {
+        try (InputStream input =
+                 BlueMapPlayerModelsServer.class.getResourceAsStream("/web/entity-models.json")) {
+            if (input == null) {
+                throw new IOException("Missing bundled resource /web/entity-models.json");
+            }
+            Set<String> keys = new HashSet<>();
+            try (JsonReader reader = new JsonReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    if (!reader.nextName().equals("models")) {
+                        reader.skipValue();
+                        continue;
+                    }
+                    reader.beginObject();
+                    while (reader.hasNext()) {
+                        keys.add(reader.nextName());
+                        reader.skipValue();
+                    }
+                    reader.endObject();
+                }
+            }
+            return Set.copyOf(keys);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.error("Failed to read bundled entity model keys", exception);
+            return Set.of();
+        }
+    }
+
+    private static String entityAliasScript() {
+        EntityTypeRules rules = entityTypeRules();
+        return rules.hasAliases()
+            ? "window.__blueMapPlayerModelsAliases = " + GSON.toJson(rules.browserAliases()) + ";\n"
+            : "";
     }
 
     /**

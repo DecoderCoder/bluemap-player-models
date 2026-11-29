@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.LongPredicate;
+import java.util.function.Predicate;
 
 /**
  * Last known state of persistent entities per world, keyed by entity UUID.
@@ -40,6 +41,20 @@ final class EntityCache<T> {
         Map<UUID, Entry<T>> entries = worlds.get(worldId);
         if (entries != null && entries.remove(uuid) != null) {
             changed = true;
+        }
+    }
+
+    /** Drops entries whose data matches the filter. */
+    void removeIf(Predicate<T> filter) {
+        Iterator<Map<UUID, Entry<T>>> iterator = worlds.values().iterator();
+        while (iterator.hasNext()) {
+            Map<UUID, Entry<T>> entries = iterator.next();
+            if (entries.values().removeIf(entry -> filter.test(entry.data()))) {
+                changed = true;
+            }
+            if (entries.isEmpty()) {
+                iterator.remove();
+            }
         }
     }
 

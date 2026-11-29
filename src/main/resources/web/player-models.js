@@ -412,8 +412,24 @@
         tropical_fish: "tropical_fish_large"
     };
 
-    const entityModelKeys = type => {
-        const id = splitId(type);
+    /** Validated configured aliases: type id to {model, texture}. */
+    const entityModelAliases = source => {
+        const aliases = new Map();
+        if (!source || typeof source !== "object" || Array.isArray(source)) return aliases;
+        for (const [type, entry] of Object.entries(source)) {
+            if (!splitId(type) || !splitId(entry?.model)) continue;
+            aliases.set(type, {
+                model: entry.model,
+                texture: splitId(entry.texture) ? entry.texture : null
+            });
+        }
+        return aliases;
+    };
+
+    const configuredEntityAliases = entityModelAliases(globalThis.__blueMapPlayerModelsAliases);
+
+    const entityModelKeys = (type, aliases = configuredEntityAliases) => {
+        const id = splitId(aliases.get(type)?.model || type);
         if (!id) return [];
         const path = id.namespace === "minecraft"
             ? ENTITY_MODEL_ALIASES[id.path] || id.path
@@ -516,13 +532,21 @@
         zombified_piglin: "entity/piglin/zombified_piglin"
     };
 
-    const entityTextureKeys = type => {
+    const ownEntityTextureKey = type => {
         const id = splitId(type);
-        if (!id) return [];
+        if (!id) return null;
         const known = id.namespace === "minecraft" && ENTITY_TEXTURES[id.path];
-        return [known
+        return known
             ? `minecraft:${known}`
-            : `${id.namespace}:entity/${id.path}/${id.path}`];
+            : `${id.namespace}:entity/${id.path}/${id.path}`;
+    };
+
+    const entityTextureKeys = (type, aliases = configuredEntityAliases) => {
+        const own = ownEntityTextureKey(type);
+        if (!own) return [];
+        const alias = aliases.get(type);
+        if (!alias) return [own];
+        return [...new Set([alias.texture, own, ownEntityTextureKey(alias.model)].filter(Boolean))];
     };
 
     if (globalThis.__BPM_TEST__) {
@@ -532,6 +556,7 @@
             boxRegions,
             defaultFaceUv,
             entityFamily,
+            entityModelAliases,
             entityModelKeys,
             entityTextureKeys,
             firstAnimationFrame,

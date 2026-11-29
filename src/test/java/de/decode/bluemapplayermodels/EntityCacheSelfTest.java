@@ -50,6 +50,16 @@ public final class EntityCacheSelfTest {
             "restored entry was kept after its entities loaded");
         require(cache.unloaded("missing", Set.of(), chunk -> false, 8).isEmpty(), "missing world is not empty");
 
+        cache.seen("world", cow, "cow", 3, 400);
+        cache.restore("nether", boat, "boat", 4, 50);
+        cache.takeChanged();
+        cache.removeIf(data -> data.equals("tnt"));
+        require(!cache.takeChanged(), "removing nothing marked the state as changed");
+        cache.removeIf(data -> data.equals("boat"));
+        require(!entries(cache).contains("boat") && entries(cache).contains("cow"),
+            "filtered entry was kept or another entry was dropped");
+        require(cache.takeChanged(), "filtering did not mark the state as changed");
+
         cache.clear();
         require(entries(cache).isEmpty(), "clear kept entries");
         System.out.println("EntityCache self-test passed");

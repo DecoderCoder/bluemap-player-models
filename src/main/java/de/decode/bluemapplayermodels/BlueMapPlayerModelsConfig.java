@@ -23,6 +23,9 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.BooleanValue PUBLISH_HELD_ITEMS;
     private static final ForgeConfigSpec.BooleanValue PUBLISH_ARMOR;
     private static final ForgeConfigSpec.IntValue UNLOADED_ENTITY_LIMIT;
+    private static final ForgeConfigSpec.ConfigValue<List<? extends String>> EXCLUDED_TYPES;
+    private static final ForgeConfigSpec.BooleanValue REQUIRE_MODEL;
+    private static final ForgeConfigSpec.ConfigValue<List<? extends String>> MODEL_ALIASES;
 
     static final ForgeConfigSpec SPEC;
 
@@ -76,6 +79,22 @@ final class BlueMapPlayerModelsConfig {
             "The least recently seen are dropped first. 0 disables remembering."
         )
             .defineInRange("unloadedEntityLimit", 256, 0, 4096);
+        EXCLUDED_TYPES = BUILDER.comment(
+            "Entity types never published, as exact ids or namespace wildcards.",
+            "Example: [\"adpother:purified_air\", \"somemod:*\"]"
+        )
+            .defineListAllowEmpty("excludedTypes", List.of(), String.class::isInstance);
+        REQUIRE_MODEL = BUILDER.comment(
+            "Publish only entity types the map can draw with a bundled model, after modelAliases."
+        )
+            .define("requireModel", false);
+        MODEL_ALIASES = BUILDER.comment(
+            "Draw modded entity types with a bundled model: \"type=model\" or \"type=model;texture\".",
+            "Without a texture the type's own entity/<path>/<path> texture is tried, then the model's.",
+            "Example: [\"vinery:mule=minecraft:mule\", \"biomesoplenty:boat=minecraft:boat;biomesoplenty:entity/boat/fir\"]",
+            "Malformed entries are skipped with a warning. Restart the server after changing aliases."
+        )
+            .defineListAllowEmpty("modelAliases", List.of(), String.class::isInstance);
         BUILDER.pop();
         SPEC = BUILDER.build();
     }
@@ -121,5 +140,17 @@ final class BlueMapPlayerModelsConfig {
 
     static int unloadedEntityLimit() {
         return UNLOADED_ENTITY_LIMIT.get();
+    }
+
+    static List<? extends String> excludedEntityTypes() {
+        return EXCLUDED_TYPES.get();
+    }
+
+    static boolean requireEntityModel() {
+        return REQUIRE_MODEL.get();
+    }
+
+    static List<? extends String> entityModelAliases() {
+        return MODEL_ALIASES.get();
     }
 }
