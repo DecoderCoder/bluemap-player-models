@@ -18,6 +18,9 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.BooleanValue REAL_TIME_PLAYERS;
     private static final ForgeConfigSpec.ConfigValue<Integer> PLAYER_REFRESH_MS;
     private static final ForgeConfigSpec.ConfigValue<Integer> ENTITY_REFRESH_MS;
+    private static final ForgeConfigSpec.BooleanValue PUBLISH_INVENTORIES;
+    private static final ForgeConfigSpec.BooleanValue PUBLISH_HELD_ITEMS;
+    private static final ForgeConfigSpec.BooleanValue PUBLISH_ARMOR;
 
     static final ForgeConfigSpec SPEC;
 
@@ -51,10 +54,42 @@ final class BlueMapPlayerModelsConfig {
         )
             .defineInList("entityRefreshMs", 1000, List.of(1000, 2000, 5000, 10000, 30000));
         BUILDER.pop();
+        BUILDER.comment(
+            "Server-side privacy locks.",
+            "Data set to false is never published and visitors cannot turn it back on.",
+            "Restart the server after changing these values."
+        ).push("serverLocks");
+        PUBLISH_INVENTORIES = BUILDER.comment("Publish the 36 inventory slots of online and offline players.")
+            .define("publishInventories", true);
+        PUBLISH_HELD_ITEMS = BUILDER.comment("Publish main-hand and off-hand items.")
+            .define("publishHeldItems", true);
+        PUBLISH_ARMOR = BUILDER.comment("Publish equipped armor.")
+            .define("publishArmor", true);
+        BUILDER.pop();
         SPEC = BUILDER.build();
     }
 
     private BlueMapPlayerModelsConfig() {
+    }
+
+    static boolean publishInventories() {
+        return PUBLISH_INVENTORIES.get();
+    }
+
+    static boolean publishHeldItems() {
+        return PUBLISH_HELD_ITEMS.get();
+    }
+
+    static boolean publishArmor() {
+        return PUBLISH_ARMOR.get();
+    }
+
+    static JsonObject browserLocks() {
+        JsonObject locks = new JsonObject();
+        locks.addProperty("publishInventories", PUBLISH_INVENTORIES.get());
+        locks.addProperty("publishHeldItems", PUBLISH_HELD_ITEMS.get());
+        locks.addProperty("publishArmor", PUBLISH_ARMOR.get());
+        return locks;
     }
 
     static JsonObject browserDefaults() {
