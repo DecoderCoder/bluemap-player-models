@@ -29,7 +29,7 @@ Loaded entities rendered alongside players:
 - Historical offline players imported from Minecraft's existing `playerdata`
 - Up to 128 loaded non-player entities per mapped world, with extracted vanilla
   textures and exact baked 1.20.1 model-layer geometry
-- Gray entities at their last known positions in unloaded chunks, persisted
+- Entities at their last known positions in unloaded chunks, persisted
   across restarts: non-despawning mobs (named, tamed, animals, villagers,
   golems), boats, minecarts, armor stands, and item frames or paintings
 - BlueMap-styled, responsive settings and inventory side panels

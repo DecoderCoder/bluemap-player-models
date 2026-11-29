@@ -38,7 +38,7 @@ final class BlueMapPlayerModelsConfig {
             .define("offlinePlayers", true);
         ENTITIES = BUILDER.comment("Show loaded non-player entities.")
             .define("entities", true);
-        UNLOADED_ENTITIES = BUILDER.comment("Keep entities in unloaded chunks in gray.")
+        UNLOADED_ENTITIES = BUILDER.comment("Keep entities in unloaded chunks at their last known positions.")
             .define("unloadedEntities", true);
         LABELS = BUILDER.comment("Show player labels.")
             .define("labels", true);

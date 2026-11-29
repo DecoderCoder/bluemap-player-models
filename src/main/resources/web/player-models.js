@@ -560,7 +560,6 @@
         const metadataCache = new Map();
         const itemIconCache = new Map();
         const entityGeometryCache = new Map();
-        const grayEntityTextures = new Map();
         const settings = loadSettings();
         const ui = createUi();
         const panel = ui.querySelector("#bpm-panel");
@@ -628,7 +627,7 @@
                 ["armor", "Player armor", "Show equipped armor layers"],
                 ["offlinePlayers", "Offline players", "Keep logout positions in gray"],
                 ["entities", "Entities", "Show loaded non-player entities"],
-                ["unloadedEntities", "Unloaded entities", "Keep last known positions in gray"],
+                ["unloadedEntities", "Unloaded entities", "Keep last known positions"],
                 ["labels", "Player labels", "Show skin, name, and held item"],
                 [
                     "playerVitals",
@@ -1900,41 +1899,13 @@
             const value = material(color);
             getTexture(entityTextureKeys(actor.data.type)).then(texture => {
                 if (!texture || actor.removed) return;
-                value.userData.texture = texture;
+                value.map = texture;
+                value.color.set(0xffffff);
                 value.userData.baseColor = 0xffffff;
-                updateEntityTone(actor);
+                value.needsUpdate = true;
                 app.mapViewer.redraw();
             });
             return value;
-        }
-
-        function grayEntityTexture(texture) {
-            if (!grayEntityTextures.has(texture)) {
-                grayEntityTextures.set(texture, grayscaleTexture(texture));
-            }
-            return grayEntityTextures.get(texture);
-        }
-
-        function updateEntityTone(actor) {
-            const value = actor.material;
-            const unloaded = !!actor.data.unloaded;
-            const texture = value.userData.texture;
-            const grayTexture = texture && unloaded ? grayEntityTexture(texture) : null;
-            const map = grayTexture || texture || null;
-            const base = new Three.Color(value.userData.baseColor ?? 0x78909c);
-            if (value.map !== map || value.transparent !== unloaded) {
-                value.map = map;
-                value.transparent = unloaded;
-                value.needsUpdate = true;
-            }
-            if (!unloaded || grayTexture) {
-                value.color.copy(base);
-            } else if (texture) {
-                value.color.set(0x858b92);
-            } else {
-                value.color.copy(base.lerp(new Three.Color(0x858b92), 0.82));
-            }
-            value.opacity = unloaded ? 0.78 : 1;
         }
 
         function addEntityBox(actor, parent, size, position, value, rotation = null) {
@@ -2115,7 +2086,6 @@
                 actor.root.position.copy(actor.target);
                 actor.root.rotation.y = actor.targetYaw;
             }
-            updateEntityTone(actor);
         }
 
         function removeEntity(actor) {
@@ -2551,8 +2521,6 @@
         function clearTextures() {
             textureCache.forEach(promise => promise.then(texture => texture?.dispose()));
             textureCache.clear();
-            grayEntityTextures.forEach(texture => texture?.dispose());
-            grayEntityTextures.clear();
             gallery.clear();
             itemIconCache.clear();
         }
