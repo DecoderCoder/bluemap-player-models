@@ -329,7 +329,27 @@ assert.deepEqual(entityModelKeys("minecraft:pig"), ["minecraft:pig"]);
 assert.deepEqual(entityModelKeys("minecraft:pufferfish"), [
     "minecraft:pufferfish_big"
 ]);
-assert.deepEqual(entityModelKeys("minecraft:boat"), ["minecraft:boat"]);
+assert.deepEqual(entityModelKeys("minecraft:boat"), ["minecraft:boat/oak"]);
+assert.deepEqual(entityModelKeys("minecraft:boat", "spruce"), [
+    "minecraft:boat/spruce",
+    "minecraft:boat/oak"
+]);
+assert.deepEqual(entityModelKeys("minecraft:chest_boat", "bamboo"), [
+    "minecraft:chest_boat/bamboo",
+    "minecraft:chest_boat/oak"
+]);
+assert.deepEqual(entityModelKeys("minecraft:boat", "../oak"), ["minecraft:boat/oak"]);
+assert.deepEqual(entityModelKeys("minecraft:hopper_minecart"), ["minecraft:hopper_minecart"]);
+assert.deepEqual(entityModelKeys("minecraft:pig", "spruce"), ["minecraft:pig"]);
+assert.deepEqual(
+    entityTextureKeys("minecraft:chest_boat", "cherry"),
+    ["minecraft:entity/chest_boat/cherry", "minecraft:entity/chest_boat/oak"]
+);
+assert.deepEqual(entityTextureKeys("minecraft:boat"), ["minecraft:entity/boat/oak"]);
+assert.deepEqual(
+    entityTextureKeys("minecraft:hopper_minecart"),
+    ["minecraft:entity/minecart"]
+);
 assert.deepEqual(entityModelKeys("example:unknown_beast"), ["example:unknown_beast"]);
 assert.deepEqual(
     entityTextureKeys("minecraft:creeper"),
@@ -472,7 +492,11 @@ for (const id of [
     "minecraft:bee",
     "minecraft:chicken",
     "minecraft:cow",
-    "minecraft:pig"
+    "minecraft:pig",
+    "minecraft:boat/oak",
+    "minecraft:chest_boat/bamboo",
+    "minecraft:minecart",
+    "minecraft:hopper_minecart"
 ]) {
     const model = entityModels.models[id];
     assert.ok(model, `Missing generated ${id} model`);
@@ -486,10 +510,20 @@ assert.notDeepEqual(
     entityModels.models["minecraft:pig"].positions,
     entityModels.models["minecraft:cow"].positions
 );
-assert.equal(entityModels.models["minecraft:boat/oak"], undefined);
+assert.equal(entityModels.models["minecraft:boat"], undefined);
 assert.equal(entityModels.models["minecraft:ender_dragon"], undefined);
-assert.equal(entityModels.models["minecraft:minecart"], undefined);
 assert.equal(entityModels.models["minecraft:slime"], undefined);
+const axisRange = (positions, axis) => {
+    const values = positions.filter((_, index) => index % 3 === axis);
+    return [Math.min(...values), Math.max(...values)];
+};
+const [minecartBottom, minecartTop] = axisRange(
+    entityModels.models["minecraft:minecart"].positions, 1
+);
+assert.ok(minecartBottom > 0 && minecartBottom < 0.1);
+assert.ok(minecartTop > 0.6 && minecartTop < 0.75);
+const [boatBottom, boatTop] = axisRange(entityModels.models["minecraft:boat/oak"].positions, 1);
+assert.ok(boatBottom > -0.2 && boatTop < 1);
 const ghastPositions = entityModels.models["minecraft:ghast"].positions;
 assert.ok(Math.max(...ghastPositions) - Math.min(...ghastPositions) > 4);
 

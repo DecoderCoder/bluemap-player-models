@@ -412,13 +412,30 @@
         tropical_fish: "tropical_fish_large"
     };
 
-    const entityModelKeys = type => {
+    /** Vanilla types baked per variant layer, with the variant vanilla defaults to. */
+    const ENTITY_VARIANT_DEFAULTS = {
+        boat: "oak",
+        chest_boat: "oak"
+    };
+
+    const entityVariants = (path, variant) => {
+        const fallback = ENTITY_VARIANT_DEFAULTS[path];
+        if (!fallback) return null;
+        return typeof variant === "string" && /^[a-z0-9_]+$/.test(variant) && variant !== fallback
+            ? [variant, fallback]
+            : [fallback];
+    };
+
+    const entityModelKeys = (type, variant) => {
         const id = splitId(type);
         if (!id) return [];
         const path = id.namespace === "minecraft"
             ? ENTITY_MODEL_ALIASES[id.path] || id.path
             : id.path;
-        return [`${id.namespace}:${path}`];
+        const variants = id.namespace === "minecraft" && entityVariants(path, variant);
+        return variants
+            ? variants.map(value => `minecraft:${path}/${value}`)
+            : [`${id.namespace}:${path}`];
     };
 
     const ENTITY_TEXTURES = {
@@ -463,6 +480,7 @@
         husk: "entity/zombie/husk",
         illusioner: "entity/illager/illusioner",
         iron_golem: "entity/iron_golem/iron_golem",
+        leash_knot: "entity/lead_knot",
         llama: "entity/llama/creamy",
         llama_spit: "entity/llama/spit",
         magma_cube: "entity/slime/magmacube",
@@ -508,6 +526,7 @@
         witch: "entity/witch",
         wither: "entity/wither/wither",
         wither_skeleton: "entity/skeleton/wither_skeleton",
+        wither_skull: "entity/wither/wither",
         wolf: "entity/wolf/wolf",
         zoglin: "entity/hoglin/zoglin",
         zombie: "entity/zombie/zombie",
@@ -516,9 +535,11 @@
         zombified_piglin: "entity/piglin/zombified_piglin"
     };
 
-    const entityTextureKeys = type => {
+    const entityTextureKeys = (type, variant) => {
         const id = splitId(type);
         if (!id) return [];
+        const variants = id.namespace === "minecraft" && entityVariants(id.path, variant);
+        if (variants) return variants.map(value => `minecraft:entity/${id.path}/${value}`);
         const known = id.namespace === "minecraft" && ENTITY_TEXTURES[id.path];
         return [known
             ? `minecraft:${known}`
@@ -1910,9 +1931,9 @@
             actor.label.remove();
         }
 
-        function entityGeometry(type) {
+        function entityGeometry(type, variant) {
             if (!entityModelData) return null;
-            for (const key of entityModelKeys(type)) {
+            for (const key of entityModelKeys(type, variant)) {
                 if (!entityGeometryCache.has(key)) {
                     const model = entityModelData[key];
                     let geometry = null;
@@ -1950,7 +1971,7 @@
             }
             const color = new Three.Color().setHSL(((hash >>> 0) % 360) / 360, 0.35, 0.58);
             const value = material(color);
-            getTexture(entityTextureKeys(actor.data.type)).then(texture => {
+            getTexture(entityTextureKeys(actor.data.type, actor.data.variant)).then(texture => {
                 if (!texture || actor.removed) return;
                 value.map = texture;
                 value.color.set(0xffffff);
@@ -1992,7 +2013,7 @@
         }
 
         function buildExactEntityModel(actor) {
-            const geometry = entityGeometry(actor.data.type);
+            const geometry = entityGeometry(actor.data.type, actor.data.variant);
             if (!geometry) return null;
             const mesh = new Three.Mesh(geometry, actor.material);
             mesh.name = `vanilla-entity-model-${actor.data.type}`;

@@ -49,13 +49,18 @@ deterministic frame from animated item textures.
 Minecraft entity geometry is Java code rather than resource-pack model JSON. The
 build therefore bakes Forge's mapped Minecraft 1.20.1 model layers into a compact
 browser asset. Vanilla entities with a matching layer use its exact cuboids,
-rotations, inflation, omitted faces, and UV layout; unsupported and modded
-entities retain the deterministic family fallback. State-only renderer layers,
-`builtin/entity`, Forge custom model loaders, live compass/clock properties, and
-other client-only renderers use deterministic fallbacks because a dedicated
-server cannot run Minecraft's client renderer. Mod armor using the normal
-`ArmorMaterial` texture convention is resolved exactly; armor supplied only
-through a client-side custom renderer cannot be.
+rotations, inflation, omitted faces, and UV layout, posed with their vanilla
+renderer's offsets and rotations: mobs, armor stands, every boat, chest boat,
+and raft wood type (picked from the boat's published variant), all minecart
+variants (without the block inside), leash knots, wither skulls, and shulker
+bullets. Slimes and magma cubes (size-dependent), the ender dragon, end
+crystals, evoker fangs, tridents, and llama spit (animation- or pitch-driven
+renderers) keep the fallback, as do unsupported and modded entities.
+State-only renderer layers, `builtin/entity`, Forge custom model loaders, live
+compass/clock properties, and other client-only renderers use deterministic
+fallbacks because a dedicated server cannot run Minecraft's client renderer.
+Mod armor using the normal `ArmorMaterial` texture convention is resolved
+exactly; armor supplied only through a client-side custom renderer cannot be.
 
 ## Requirements
 
