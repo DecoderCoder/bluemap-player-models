@@ -22,6 +22,7 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.BooleanValue PUBLISH_INVENTORIES;
     private static final ForgeConfigSpec.BooleanValue PUBLISH_HELD_ITEMS;
     private static final ForgeConfigSpec.BooleanValue PUBLISH_ARMOR;
+    private static final ForgeConfigSpec.IntValue MOVEMENT_REFRESH_MS;
     private static final ForgeConfigSpec.IntValue UNLOADED_ENTITY_LIMIT;
     private static final ForgeConfigSpec.ConfigValue<List<? extends String>> EXCLUDED_TYPES;
     private static final ForgeConfigSpec.BooleanValue REQUIRE_MODEL;
@@ -74,6 +75,14 @@ final class BlueMapPlayerModelsConfig {
         PUBLISH_ARMOR = BUILDER.comment("Publish equipped armor.")
             .define("publishArmor", true);
         BUILDER.pop();
+        BUILDER.comment("Server-side online-player movement feed.").push("movement");
+        MOVEMENT_REFRESH_MS = BUILDER.comment(
+            "Interval in milliseconds for writing the small players-live.json movement feed that",
+            "browsers poll when BETA live updates are unavailable. 100 to 999; 0 or 1000 turns the feed off.",
+            "Restart the server after changing this value."
+        )
+            .defineInRange("movementRefreshMs", 250, 0, 1000);
+        BUILDER.pop();
         BUILDER.comment("Server-side entity settings.").push("entities");
         UNLOADED_ENTITY_LIMIT = BUILDER.comment(
             "Maximum remembered entities in unloaded chunks per world, kept across restarts.",
@@ -121,6 +130,12 @@ final class BlueMapPlayerModelsConfig {
 
     static boolean publishArmor() {
         return PUBLISH_ARMOR.get();
+    }
+
+    /** Movement feed interval in milliseconds, or 0 when the feed is off. */
+    static int movementRefreshMs() {
+        int interval = MOVEMENT_REFRESH_MS.get();
+        return interval <= 0 || interval >= 1000 ? 0 : Math.max(100, interval);
     }
 
     static JsonObject browserLocks() {

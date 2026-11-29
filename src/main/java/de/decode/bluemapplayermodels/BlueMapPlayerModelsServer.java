@@ -117,6 +117,7 @@ final class BlueMapPlayerModelsServer {
         .build();
     private static final String ASSET_ROOT = "bluemap-player-models";
     private static final String PLAYER_DATA_ASSET = ASSET_ROOT + "/players.json";
+    private static final String MOVEMENT_FEED_ASSET = ASSET_ROOT + "/players-live.json";
     private static final String SKIN_ASSET_ROOT = ASSET_ROOT + "/skins";
     private static final String WEB_ASSET_VERSION = "1.3.6";
     private static final String MINECRAFT_CLIENT = "minecraft-client-1.20.1.jar";
@@ -141,6 +142,7 @@ final class BlueMapPlayerModelsServer {
     private final Map<UUID, PlayerData> players = new ConcurrentHashMap<>();
     private final EntityCache<EntityData> entityCache = new EntityCache<>();
     private final AtomicBoolean publishing = new AtomicBoolean();
+    private final Map<String, MovementFeed> movementFeeds = new ConcurrentHashMap<>();
     private final Set<UUID> requestedSkins = ConcurrentHashMap.newKeySet();
     private final Set<String> publishedSkins = ConcurrentHashMap.newKeySet();
     private final Set<UUID> recentSwings = ConcurrentHashMap.newKeySet();
@@ -235,6 +237,10 @@ final class BlueMapPlayerModelsServer {
         if (ticks % LIVE_UPDATE_TICKS == 0) {
             broadcastRealtimePlayers();
         }
+        int movementTicks = movementFeedTicks();
+        if (movementTicks > 0 && ticks % movementTicks == 0) {
+            writeMovementFeeds();
+        }
         if (ticks % 20 != 0) {
             return;
         }
@@ -260,6 +266,7 @@ final class BlueMapPlayerModelsServer {
             apiGeneration++;
             publishedSkins.clear();
             skinRetryAt.clear();
+            movementFeeds.clear();
             blueMap = api;
             installLiveUpdates(api);
             importStoredPlayers();
@@ -285,6 +292,8 @@ final class BlueMapPlayerModelsServer {
             + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n"
             + "window.__blueMapPlayerModelsLocks = "
             + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n"
+            + "window.__blueMapPlayerModelsMovementMs = "
+            + BlueMapPlayerModelsConfig.movementRefreshMs() + ";\n"
             + entityAliasScript()
             + (geoModels.size() == 0
                 ? ""
@@ -327,6 +336,23 @@ final class BlueMapPlayerModelsServer {
         }
 
         long updatedAt = System.currentTimeMillis();
+        Map<String, List<LivePlayerData>> playersByWorld = livePlayersByWorld(currentServer, api);
+        for (BlueMapMap map : api.getMaps()) {
+            if (subscriptions.contains(map.getId())) {
+                liveUpdates.publish(
+                    map.getId(),
+                    GSON.toJson(new LivePayload(
+                        updatedAt,
+                        map.getId(),
+                        playersByWorld.getOrDefault(map.getWorld().getId(), List.of())
+                    ))
+                );
+            }
+        }
+    }
+
+    /** Snapshots visible online players by world id; call on the server thread. */
+    private Map<String, List<LivePlayerData>> livePlayersByWorld(MinecraftServer currentServer, BlueMapAPI api) {
         Map<String, List<LivePlayerData>> playersByWorld = new HashMap<>();
         for (ServerPlayer player : currentServer.getPlayerList().getPlayers()) {
             if (!api.getWebApp().getPlayerVisibility(player.getUUID())) {
@@ -352,17 +378,54 @@ final class BlueMapPlayerModelsServer {
                 )
             );
         }
+        return playersByWorld;
+    }
 
+    private static int movementFeedTicks() {
+        int interval = BlueMapPlayerModelsConfig.movementRefreshMs();
+        return interval == 0 ? 0 : Math.max(1, Math.round(interval / 50f));
+    }
+
+    /**
+     * Writes each map's players-live.json when its players changed since the last write.
+     * Positions are read on the server thread; IO runs on the publication executor with at
+     * most one pending write per map, so a busy executor skips ticks instead of queueing.
+     */
+    private void writeMovementFeeds() {
+        MinecraftServer currentServer = server;
+        BlueMapAPI api = blueMap;
+        long generation = apiGeneration;
+        if (currentServer == null || api == null) {
+            return;
+        }
+
+        long updatedAt = System.currentTimeMillis();
+        Map<String, List<LivePlayerData>> playersByWorld = livePlayersByWorld(currentServer, api);
         for (BlueMapMap map : api.getMaps()) {
-            if (subscriptions.contains(map.getId())) {
-                liveUpdates.publish(
-                    map.getId(),
-                    GSON.toJson(new LivePayload(
-                        updatedAt,
-                        map.getId(),
-                        playersByWorld.getOrDefault(map.getWorld().getId(), List.of())
-                    ))
-                );
+            List<LivePlayerData> visible = playersByWorld.getOrDefault(map.getWorld().getId(), List.of());
+            MovementFeed feed = movementFeeds.computeIfAbsent(map.getId(), ignored -> new MovementFeed());
+            String content = GSON.toJson(visible);
+            if (content.equals(feed.content) || !feed.writing.compareAndSet(false, true)) {
+                continue;
+            }
+
+            byte[] json = GSON.toJson(new LivePayload(updatedAt, map.getId(), visible))
+                .getBytes(StandardCharsets.UTF_8);
+            AssetStorage storage = map.getAssetStorage();
+            try {
+                CompletableFuture.runAsync(() -> {
+                    if (!isActiveApi(api, generation)) {
+                        return;
+                    }
+                    try (OutputStream output = storage.writeAsset(MOVEMENT_FEED_ASSET)) {
+                        output.write(json);
+                        feed.content = content;
+                    } catch (IOException exception) {
+                        LOGGER.warn("Failed to write the player movement feed", exception);
+                    }
+                }, publicationExecutor).whenComplete((ignored, error) -> feed.writing.set(false));
+            } catch (RuntimeException exception) {
+                feed.writing.set(false);
             }
         }
     }
@@ -1986,6 +2049,11 @@ final class BlueMapPlayerModelsServer {
 
     private record SkinInfo(URI uri, boolean slim) {
         private static final SkinInfo EMPTY = new SkinInfo(null, false);
+    }
+
+    private static final class MovementFeed {
+        final AtomicBoolean writing = new AtomicBoolean();
+        volatile String content;
     }
 
     private record Publication(AssetStorage storage, byte[] json) {}

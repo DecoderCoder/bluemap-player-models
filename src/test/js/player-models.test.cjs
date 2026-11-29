@@ -32,6 +32,10 @@ const {
     mergePlayerMotion,
     minecraftSkinUrl,
     modelOverrideMatches,
+    movementFeedAccepted,
+    movementFeedUrl,
+    movementInterval,
+    movementPollDelay,
     normalizeResourceId,
     normalizeInterval,
     playerAnimationPose,
@@ -76,6 +80,22 @@ assert.equal(
     playerLiveUrl("https://example.test:8443/maps/world", "world 2", 9),
     "https://example.test:8443/bluemap-player-models/live?mapId=world+2&after=9"
 );
+assert.equal(
+    movementFeedUrl({mapDataRoot: "maps/world/"}),
+    "maps/world/assets/bluemap-player-models/players-live.json"
+);
+assert.equal(movementFeedUrl({}), undefined);
+assert.deepEqual([0, 99, 100, 250, 999.4, 1000, "x", null].map(movementInterval), [0, 0, 100, 250, 999, 0, 0, 0]);
+const feed = {mapId: "w", updatedAt: 500, players: []};
+assert.equal(movementFeedAccepted(feed, "w", 499), true);
+assert.equal(movementFeedAccepted(feed, "w", 500), false);
+assert.equal(movementFeedAccepted(feed, "other", 0), false);
+assert.equal(movementFeedAccepted({...feed, players: null}, "w", 0), false);
+assert.equal(movementFeedAccepted({...feed, updatedAt: "x"}, "w", 0), false);
+assert.equal(movementPollDelay(250, 0, false), 250);
+assert.equal(movementPollDelay(250, 0, true), 1000);
+assert.equal(movementPollDelay(250, 1, false), 500);
+assert.equal(movementPollDelay(250, 9, false), 10000);
 const currentMotion = {
     x: 9,
     y: 8,

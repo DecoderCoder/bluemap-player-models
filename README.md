@@ -74,7 +74,7 @@ Use `bluemap-5.12-mc1.20-6-forge.jar`; the unqualified
 
 Newer BlueMap builds for Minecraft 1.20.1 load as well. BlueMap 5.13 changed
 its built-in webserver, so the BETA same-port live updates do not register
-there and player movement uses JSON polling.
+there and player movement uses fast polling of a small movement feed.
 
 ## Install
 
@@ -100,6 +100,11 @@ Forge creates `config/bluemap_player_models-common.toml` on first start. Its
 `defaults` section contains every Player Models panel toggle and both refresh
 intervals. For example, set `playerVitals = true` to show the heart and food
 trackers by default, or set any feature to `false` to default it off.
+
+The `movement` section is server-side. `movementRefreshMs` (default 250, 100
+to 999) sets how often the small `players-live.json` movement feed is written;
+0 or 1000 turns the feed off and the browser then polls `players.json` only.
+Restart the server after changing it.
 
 The `entities` section is server-side. `unloadedEntityLimit` (default 256,
 0 disables) caps remembered entities in unloaded chunks per world; the least
@@ -187,6 +192,22 @@ The live route exposes the same visible player coordinates as the map. If HTTP
 access control is added later, it must cover `/bluemap-player-models/live` too.
 Live traffic is excluded from BlueMap's activity log to avoid high-volume access
 logs; ordinary BlueMap requests are unchanged.
+
+### Fast polling fallback
+
+When BETA live updates are off or unavailable (BlueMap 5.13+), browsers poll
+`players-live.json` next to `players.json` at `movementRefreshMs`. It holds only
+online-player position, rotation, pose, and vitals, with a timestamp so stale
+responses are dropped. The server writes it per map, only while the players'
+movement data changed, and skips a write while the previous one is still
+running. Entities and inventories stay on the regular `players.json` refresh.
+The panel shows "Connected - fast polling" while it is active. Polling pauses in
+hidden tabs and backs off after errors. Expect about 4 small requests per second
+per viewer at the default (one per second on an idle map), roughly 250 bytes
+per online player each.
+
+A reverse proxy or CDN must not cache `players-live.json`; the browser sends
+`Cache-Control: no-store`, and the feed exposes the same coordinates as the map.
 
 ## Privacy
 

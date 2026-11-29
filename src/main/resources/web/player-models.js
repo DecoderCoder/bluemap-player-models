@@ -4,6 +4,7 @@
     const VERSION = "1.3.6";
     const PIXEL = 0.05625;
     const DATA_ASSET = "assets/bluemap-player-models/players.json";
+    const MOVEMENT_FEED_ASSET = "assets/bluemap-player-models/players-live.json";
     const PLAYER_LIVE_PATH = "/bluemap-player-models/live";
     const STORAGE_KEY = "bluemap-player-models-settings-v2";
     const REFRESH_INTERVALS = [1000, 2000, 5000, 10000, 30000];
@@ -30,6 +31,28 @@
         const root = mapData?.mapDataRoot || mapData?.dataUrl;
         return root && `${root.replace(/\/$/, "")}/${DATA_ASSET}`;
     };
+
+    const movementFeedUrl = mapData => {
+        const root = mapData?.mapDataRoot || mapData?.dataUrl;
+        return root && `${root.replace(/\/$/, "")}/${MOVEMENT_FEED_ASSET}`;
+    };
+
+    const movementInterval = value => {
+        const interval = Number(value);
+        return Number.isFinite(interval) && interval >= 100 && interval < 1000
+            ? Math.round(interval)
+            : 0;
+    };
+
+    const movementFeedAccepted = (payload, mapId, lastSampledAt) =>
+        payload?.mapId === mapId
+        && Array.isArray(payload.players)
+        && Number.isFinite(Number(payload.updatedAt))
+        && Number(payload.updatedAt) > lastSampledAt;
+
+    const movementPollDelay = (interval, failures, idle) => failures > 0
+        ? Math.min(interval * 2 ** Math.min(failures, 6), 10000)
+        : idle ? Math.max(interval, 1000) : interval;
 
     const mapAssetUrl = (mapData, asset) => {
         const root = mapData?.mapDataRoot || mapData?.dataUrl;
@@ -789,6 +812,10 @@
             itemVisualKey,
             mapAssetUrl,
             minecraftSkinUrl,
+            movementFeedAccepted,
+            movementFeedUrl,
+            movementInterval,
+            movementPollDelay,
             modelOverrideMatches,
             normalizeResourceId,
             normalizeInterval,
@@ -855,6 +882,13 @@
         let realtimeConnected = false;
         let realtimeUnavailable = false;
         let realtimeSequence = 0;
+        let realtimeFailed = false;
+        let movementTimer = null;
+        let movementRequest = null;
+        let movementFailures = 0;
+        let movementSampledAt = 0;
+        let movementConnected = false;
+        const movementMs = movementInterval(window.__blueMapPlayerModelsMovementMs);
         let selectedPlayerId = null;
         let lastStatus = "";
         let resourceManifest = {generation: VERSION, models: {}, textures: {}, metadata: {}};
@@ -2712,17 +2746,128 @@
                 });
             }
             updateCounts();
+            showTransportStatus(payload.updatedAt);
+            app.mapViewer.redraw();
+        }
+
+        function fastPollingWanted() {
+            return movementMs > 0
+                && !realtimeConnected
+                && (!settings.realTimePlayers || realtimeFailed);
+        }
+
+        function showTransportStatus(updatedAt) {
             if (realtimeConnected) {
                 setStatus("ok", "Connected - BETA real-time");
+            } else if (fastPollingWanted() && movementConnected) {
+                setStatus("ok", "Connected - fast polling");
             } else if (settings.realTimePlayers && realtimeUnavailable) {
                 setStatus("waiting", "BETA unavailable - polling continues");
-            } else {
+            } else if (updatedAt !== undefined) {
                 setStatus(
                     "ok",
-                    `Connected - updated ${new Date(payload.updatedAt || Date.now()).toLocaleTimeString()}`
+                    `Connected - updated ${new Date(updatedAt || Date.now()).toLocaleTimeString()}`
                 );
             }
-            app.mapViewer.redraw();
+        }
+
+        function applyLivePlayers(payload) {
+            const sampledAt = Number(payload.updatedAt);
+            let changed = false;
+            for (const data of payload.players) {
+                const actor = players.get(data?.uuid);
+                if (!actor?.data.online
+                    || ![data.x, data.y, data.z, data.yaw, data.pitch].every(Number.isFinite)) {
+                    continue;
+                }
+                updatePlayer(actor, {
+                    ...actor.data,
+                    ...data,
+                    moving: !!data.moving,
+                    sprinting: !!data.sprinting,
+                    crouching: !!data.crouching,
+                    swinging: !!data.swinging,
+                    lastSeen: sampledAt
+                });
+                changed = true;
+            }
+            if (changed) app.mapViewer.redraw();
+        }
+
+        function stopMovementPolling() {
+            clearTimeout(movementTimer);
+            movementTimer = null;
+            movementRequest?.abort();
+            movementRequest = null;
+            movementFailures = 0;
+            movementSampledAt = 0;
+            movementConnected = false;
+        }
+
+        function queueMovementPoll(delay) {
+            clearTimeout(movementTimer);
+            movementTimer = null;
+            if (!fastPollingWanted() || document.hidden) {
+                stopMovementPolling();
+                return;
+            }
+            movementTimer = setTimeout(pollMovement, delay);
+        }
+
+        async function pollMovement() {
+            movementTimer = null;
+            const feedUrl = movementFeedUrl(app.mapViewer.map?.data);
+            if (!fastPollingWanted() || document.hidden || movementRequest) {
+                return;
+            }
+            if (!feedUrl) {
+                queueMovementPoll(1000);
+                return;
+            }
+            const token = generation;
+            const requestedMap = mapId;
+            const request = new AbortController();
+            movementRequest = request;
+            let idle = false;
+            try {
+                const response = await fetch(feedUrl, {cache: "no-store", signal: request.signal});
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const payload = await response.json();
+                if (request !== movementRequest || token !== generation || !fastPollingWanted()) {
+                    return;
+                }
+                if (!Array.isArray(payload?.players) || payload.mapId !== requestedMap) {
+                    throw new Error("Invalid movement feed");
+                }
+                movementFailures = 0;
+                idle = payload.players.length === 0;
+                if (movementFeedAccepted(payload, requestedMap, movementSampledAt)) {
+                    movementSampledAt = Number(payload.updatedAt);
+                    applyLivePlayers(payload);
+                }
+                if (!movementConnected) {
+                    movementConnected = true;
+                    showTransportStatus();
+                }
+            } catch (error) {
+                if (error.name === "AbortError" || token !== generation) return;
+                movementFailures++;
+                movementConnected = false;
+                console.debug("BlueMap Player Models movement feed is not ready", error);
+            } finally {
+                if (movementRequest === request) {
+                    movementRequest = null;
+                    queueMovementPoll(movementPollDelay(movementMs, movementFailures, idle));
+                }
+            }
+        }
+
+        function updateMovementPolling() {
+            if (fastPollingWanted() && !document.hidden) {
+                if (!movementTimer && !movementRequest) queueMovementPoll(0);
+            } else {
+                stopMovementPolling();
+            }
         }
 
         function closeRealtime() {
@@ -2736,9 +2881,12 @@
             realtimeConnected = false;
             realtimeUnavailable = false;
             realtimeSequence = 0;
+            realtimeFailed = false;
             request?.abort();
+            updateMovementPolling();
             if (wasConnected || wasUnavailable) {
-                setStatus("waiting", "BETA disabled - polling continues");
+                if (fastPollingWanted() && movementConnected) showTransportStatus();
+                else setStatus("waiting", "BETA disabled - polling continues");
             }
         }
 
@@ -2794,26 +2942,10 @@
                     realtimeRetryMs = 5000;
                     realtimeConnected = true;
                     realtimeUnavailable = false;
+                    realtimeFailed = false;
+                    updateMovementPolling();
                     setStatus("ok", "Connected - BETA real-time");
-                    let changed = false;
-                    for (const data of payload.players) {
-                        const actor = players.get(data?.uuid);
-                        if (!actor?.data.online
-                            || ![data.x, data.y, data.z, data.yaw, data.pitch].every(Number.isFinite)) {
-                            continue;
-                        }
-                        updatePlayer(actor, {
-                            ...actor.data,
-                            ...data,
-                            moving: !!data.moving,
-                            sprinting: !!data.sprinting,
-                            crouching: !!data.crouching,
-                            swinging: !!data.swinging,
-                            lastSeen: sampledAt
-                        });
-                        changed = true;
-                    }
-                    if (changed) app.mapViewer.redraw();
+                    applyLivePlayers(payload);
                 }
             } catch (error) {
                 if (error.name === "AbortError"
@@ -2825,7 +2957,10 @@
                 realtimeConnected = false;
                 realtimeUnavailable = true;
                 realtimeSequence = 0;
-                setStatus("waiting", "BETA unavailable - polling continues");
+                realtimeFailed = true;
+                updateMovementPolling();
+                if (fastPollingWanted() && movementConnected) showTransportStatus();
+                else setStatus("waiting", "BETA unavailable - polling continues");
                 retryRealtime(token);
             }
         }
@@ -2899,6 +3034,7 @@
             mapId = nextMapId;
             generation++;
             closeRealtime();
+            stopMovementPolling();
             refreshRequest?.abort();
             refreshRequest = null;
             clearTimeout(refreshTimer);
@@ -2919,12 +3055,14 @@
             });
             refresh(true);
             connectRealtime();
+            updateMovementPolling();
         }
 
         function applySettings(changed) {
             if (changed === "realTimePlayers") {
                 if (settings.realTimePlayers) connectRealtime();
                 else closeRealtime();
+                updateMovementPolling();
             }
             players.forEach(applyPlayerVisibility);
             if (!settings.entities) {
@@ -3056,6 +3194,7 @@
             timeStyle: "short"
         }).format(new Date(timestamp));
 
+        document.addEventListener("visibilitychange", updateMovementPolling);
         app.events.addEventListener("bluemapMapChanged", resetForMap);
         app.events.addEventListener("bluemapRenderFrame", animate);
         resetForMap();
