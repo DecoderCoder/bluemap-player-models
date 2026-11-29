@@ -13,11 +13,13 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.BooleanValue ARMOR;
     private static final ForgeConfigSpec.BooleanValue OFFLINE_PLAYERS;
     private static final ForgeConfigSpec.BooleanValue ENTITIES;
+    private static final ForgeConfigSpec.BooleanValue UNLOADED_ENTITIES;
     private static final ForgeConfigSpec.BooleanValue LABELS;
     private static final ForgeConfigSpec.BooleanValue PLAYER_VITALS;
     private static final ForgeConfigSpec.BooleanValue REAL_TIME_PLAYERS;
     private static final ForgeConfigSpec.ConfigValue<Integer> PLAYER_REFRESH_MS;
     private static final ForgeConfigSpec.ConfigValue<Integer> ENTITY_REFRESH_MS;
+    private static final ForgeConfigSpec.IntValue UNLOADED_ENTITY_LIMIT;
 
     static final ForgeConfigSpec SPEC;
 
@@ -36,6 +38,8 @@ final class BlueMapPlayerModelsConfig {
             .define("offlinePlayers", true);
         ENTITIES = BUILDER.comment("Show loaded non-player entities.")
             .define("entities", true);
+        UNLOADED_ENTITIES = BUILDER.comment("Keep entities in unloaded chunks in gray.")
+            .define("unloadedEntities", true);
         LABELS = BUILDER.comment("Show player labels.")
             .define("labels", true);
         PLAYER_VITALS = BUILDER.comment("Show health and hunger below online player names.")
@@ -51,6 +55,13 @@ final class BlueMapPlayerModelsConfig {
         )
             .defineInList("entityRefreshMs", 1000, List.of(1000, 2000, 5000, 10000, 30000));
         BUILDER.pop();
+        BUILDER.comment("Server-side entity settings.").push("entities");
+        UNLOADED_ENTITY_LIMIT = BUILDER.comment(
+            "Maximum remembered entities in unloaded chunks per world, kept across restarts.",
+            "The least recently seen are dropped first. 0 disables remembering."
+        )
+            .defineInRange("unloadedEntityLimit", 256, 0, 4096);
+        BUILDER.pop();
         SPEC = BUILDER.build();
     }
 
@@ -64,11 +75,16 @@ final class BlueMapPlayerModelsConfig {
         defaults.addProperty("armor", ARMOR.get());
         defaults.addProperty("offlinePlayers", OFFLINE_PLAYERS.get());
         defaults.addProperty("entities", ENTITIES.get());
+        defaults.addProperty("unloadedEntities", UNLOADED_ENTITIES.get());
         defaults.addProperty("labels", LABELS.get());
         defaults.addProperty("playerVitals", PLAYER_VITALS.get());
         defaults.addProperty("realTimePlayers", REAL_TIME_PLAYERS.get());
         defaults.addProperty("playerRefreshMs", PLAYER_REFRESH_MS.get());
         defaults.addProperty("entityRefreshMs", ENTITY_REFRESH_MS.get());
         return defaults;
+    }
+
+    static int unloadedEntityLimit() {
+        return UNLOADED_ENTITY_LIMIT.get();
     }
 }

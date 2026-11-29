@@ -29,6 +29,9 @@ Loaded entities rendered alongside players:
 - Historical offline players imported from Minecraft's existing `playerdata`
 - Up to 128 loaded non-player entities per mapped world, with extracted vanilla
   textures and exact baked 1.20.1 model-layer geometry
+- Gray entities at their last known positions in unloaded chunks, persisted
+  across restarts: non-despawning mobs (named, tamed, animals, villagers,
+  golems), boats, minecarts, armor stands, and item frames or paintings
 - BlueMap-styled, responsive settings and inventory side panels
 - Stable inventory slots that do not blink when live data refreshes
 - Independent 1-30 second player and entity display-update intervals
@@ -88,6 +91,11 @@ Forge creates `config/bluemap_player_models-common.toml` on first start. Its
 `defaults` section contains every Player Models panel toggle and both refresh
 intervals. For example, set `playerVitals = true` to show the heart and food
 trackers by default, or set any feature to `false` to default it off.
+
+The `entities` section is server-side. `unloadedEntityLimit` (default 256,
+0 disables) caps remembered entities in unloaded chunks per world; the least
+recently seen are dropped first. They are saved with logout snapshots and
+dropped once their chunk loads without them.
 
 These are defaults, not locks: settings already saved in a visitor's browser
 take precedence. Clear that site's browser storage to apply new defaults to an

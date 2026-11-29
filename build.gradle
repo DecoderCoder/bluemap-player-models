@@ -124,6 +124,13 @@ tasks.register('testLiveUpdates', JavaExec) {
     mainClass = 'de.decode.bluemapplayermodels.PlayerLiveUpdatesSelfTest'
 }
 
+tasks.register('testEntityCache', JavaExec) {
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'de.decode.bluemapplayermodels.EntityCacheSelfTest'
+}
+
 tasks.named('check').configure {
     dependsOn tasks.named('testLiveUpdates')
+    dependsOn tasks.named('testEntityCache')
 }

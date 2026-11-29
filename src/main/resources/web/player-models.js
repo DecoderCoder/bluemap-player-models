@@ -69,6 +69,7 @@
             armor: true,
             offlinePlayers: true,
             entities: true,
+            unloadedEntities: true,
             labels: true,
             playerVitals: false,
             realTimePlayers: true,
@@ -81,6 +82,9 @@
         settings.entityRefreshMs = normalizeInterval(settings.entityRefreshMs);
         return settings;
     };
+
+    const visibleEntities = (list, settings) => (Array.isArray(list) ? list : [])
+        .filter(data => data?.uuid && data?.type && (!data.unloaded || settings.unloadedEntities));
 
     const interpolationSpeed = (distance, interval) =>
         Math.max(0, distance) / Math.max(1, interval);
@@ -525,7 +529,8 @@
             resolveTextureReference,
             sampledHorizontalSpeed,
             syncSlotNodes,
-            splitId
+            splitId,
+            visibleEntities
         };
         return;
     }
@@ -555,6 +560,7 @@
         const metadataCache = new Map();
         const itemIconCache = new Map();
         const entityGeometryCache = new Map();
+        const grayEntityTextures = new Map();
         const settings = loadSettings();
         const ui = createUi();
         const panel = ui.querySelector("#bpm-panel");
@@ -622,6 +628,7 @@
                 ["armor", "Player armor", "Show equipped armor layers"],
                 ["offlinePlayers", "Offline players", "Keep logout positions in gray"],
                 ["entities", "Entities", "Show loaded non-player entities"],
+                ["unloadedEntities", "Unloaded entities", "Keep last known positions in gray"],
                 ["labels", "Player labels", "Show skin, name, and held item"],
                 [
                     "playerVitals",
@@ -1893,13 +1900,41 @@
             const value = material(color);
             getTexture(entityTextureKeys(actor.data.type)).then(texture => {
                 if (!texture || actor.removed) return;
-                value.map = texture;
-                value.color.set(0xffffff);
+                value.userData.texture = texture;
                 value.userData.baseColor = 0xffffff;
-                value.needsUpdate = true;
+                updateEntityTone(actor);
                 app.mapViewer.redraw();
             });
             return value;
+        }
+
+        function grayEntityTexture(texture) {
+            if (!grayEntityTextures.has(texture)) {
+                grayEntityTextures.set(texture, grayscaleTexture(texture));
+            }
+            return grayEntityTextures.get(texture);
+        }
+
+        function updateEntityTone(actor) {
+            const value = actor.material;
+            const unloaded = !!actor.data.unloaded;
+            const texture = value.userData.texture;
+            const grayTexture = texture && unloaded ? grayEntityTexture(texture) : null;
+            const map = grayTexture || texture || null;
+            const base = new Three.Color(value.userData.baseColor ?? 0x78909c);
+            if (value.map !== map || value.transparent !== unloaded) {
+                value.map = map;
+                value.transparent = unloaded;
+                value.needsUpdate = true;
+            }
+            if (!unloaded || grayTexture) {
+                value.color.copy(base);
+            } else if (texture) {
+                value.color.set(0x858b92);
+            } else {
+                value.color.copy(base.lerp(new Three.Color(0x858b92), 0.82));
+            }
+            value.opacity = unloaded ? 0.78 : 1;
         }
 
         function addEntityBox(actor, parent, size, position, value, rotation = null) {
@@ -2076,6 +2111,11 @@
             actor.target.set(data.x, data.y, data.z);
             actor.targetYaw = -Three.MathUtils.degToRad(data.yaw || 0);
             actor.root.visible = settings.entities;
+            if (data.unloaded) {
+                actor.root.position.copy(actor.target);
+                actor.root.rotation.y = actor.targetYaw;
+            }
+            updateEntityTone(actor);
         }
 
         function removeEntity(actor) {
@@ -2161,7 +2201,10 @@
         function showEntityPopup(actor) {
             const data = actor.data;
             const label = data.customName || data.name || data.type;
-            const {shell, actions} = popupShell(label, data.type, data);
+            const subtitle = data.unloaded
+                ? `${data.type} - Unloaded - ${formatLastSeen(data.lastSeen)}`
+                : data.type;
+            const {shell, actions} = popupShell(label, subtitle, data);
             actions.append(popupButton("Center", () => centerOn(data)));
             openPopupAt(actor.root.position.clone().add(new Three.Vector3(0, data.height || 1, 0)), shell);
         }
@@ -2316,8 +2359,7 @@
 
             if (update.entities && settings.entities) {
                 const incomingEntities = new Set();
-                for (const data of Array.isArray(payload.entities) ? payload.entities : []) {
-                    if (!data?.uuid || !data?.type) continue;
+                for (const data of visibleEntities(payload.entities, settings)) {
                     incomingEntities.add(data.uuid);
                     const actor = entities.get(data.uuid);
                     if (actor) updateEntity(actor, data);
@@ -2509,6 +2551,8 @@
         function clearTextures() {
             textureCache.forEach(promise => promise.then(texture => texture?.dispose()));
             textureCache.clear();
+            grayEntityTextures.forEach(texture => texture?.dispose());
+            grayEntityTextures.clear();
             gallery.clear();
             itemIconCache.clear();
         }
@@ -2553,7 +2597,7 @@
                 updateCounts();
             } else {
                 entities.forEach(actor => actor.root.visible = true);
-                if (changed === "entities") {
+                if (changed === "entities" || changed === "unloadedEntities") {
                     dueAt.entities = 0;
                     refresh();
                 }

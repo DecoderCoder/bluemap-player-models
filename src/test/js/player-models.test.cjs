@@ -40,7 +40,8 @@ const {
     resolveTextureReference,
     sampledHorizontalSpeed,
     syncSlotNodes,
-    splitId
+    splitId,
+    visibleEntities
 } = global.__BPM_TEST_API__;
 assert.deepEqual(boxRegions(16, 16, 8, 12, 4), [
     [28, 20, 4, 12],
@@ -123,6 +124,23 @@ assert.equal(minecraftSkinUrl("https://example.com/texture/abcdef"), null);
 assert.equal(normalizeInterval(5000), 5000);
 assert.equal(normalizeInterval(0), 1000);
 assert.equal(playerSettings({}).realTimePlayers, true);
+assert.equal(playerSettings({}).unloadedEntities, true);
+assert.equal(playerSettings(null, {unloadedEntities: false}).unloadedEntities, false);
+const payloadEntities = [
+    {uuid: "a", type: "minecraft:cow"},
+    {uuid: "b", type: "minecraft:boat", unloaded: true, lastSeen: 1},
+    {uuid: "c"},
+    null
+];
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: true}).map(data => data.uuid),
+    ["a", "b"]
+);
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: false}).map(data => data.uuid),
+    ["a"]
+);
+assert.deepEqual(visibleEntities(undefined, {unloadedEntities: true}), []);
 const configuredSettings = playerSettings(
     {labels: false},
     {labels: true, realTimePlayers: false, playerRefreshMs: 5000}
