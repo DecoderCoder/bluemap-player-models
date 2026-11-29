@@ -706,6 +706,7 @@ final class BlueMapPlayerModelsServer {
         data.pitch = source.pitch;
         data.width = source.width;
         data.height = source.height;
+        data.variant = source.variant;
         data.unloaded = true;
         data.lastSeen = lastSeen;
         return data;
@@ -753,6 +754,7 @@ final class BlueMapPlayerModelsServer {
         data.pitch = entity.getXRot();
         data.width = entity.getBbWidth();
         data.height = entity.getBbHeight();
+        data.variant = entity instanceof Boat boat ? boat.getVariant().getSerializedName() : null;
         return data;
     }
 
@@ -2059,6 +2061,8 @@ final class BlueMapPlayerModelsServer {
         float pitch;
         float width;
         float height;
+        /** Model and texture variant the browser cannot derive from the type, such as boat wood. */
+        String variant;
         Boolean unloaded;
         Long lastSeen;
     }
