@@ -525,6 +525,203 @@
             : `${id.namespace}:entity/${id.path}/${id.path}`];
     };
 
+    /**
+     * Geo-model and texture manifest keys for an entity type: a configured mapping first,
+     * then `<ns>:geo/<path>.geo.json`, `<ns>:geo/entity/<path>.geo.json`, and
+     * `<ns>:textures/entity/<path>.png` before the conventional entity texture keys.
+     */
+    const geoModelKeys = (type, mappings) => {
+        const id = splitId(type);
+        if (!id) return {models: [], textures: []};
+        const mapping = mappings && Object.hasOwn(mappings, type) ? mappings[type] : null;
+        const models = [mapping?.model, `${id.namespace}:${id.path}`, `${id.namespace}:entity/${id.path}`];
+        const textures = [mapping?.texture, `${id.namespace}:entity/${id.path}`, ...entityTextureKeys(type)];
+        const unique = keys => [...new Set(keys.filter(key => typeof key === "string" && key))];
+        return {models: unique(models), textures: unique(textures)};
+    };
+
+    const geoMultiply = (a, b) => {
+        const result = new Array(12);
+        for (let row = 0; row < 3; row++) {
+            for (let column = 0; column < 4; column++) {
+                result[row * 4 + column] = a[row * 4] * b[column]
+                    + a[row * 4 + 1] * b[4 + column]
+                    + a[row * 4 + 2] * b[8 + column]
+                    + (column === 3 ? a[row * 4 + 3] : 0);
+            }
+        }
+        return result;
+    };
+
+    const geoTranslation = (x, y, z) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z];
+
+    /** Rz * Ry * Rx, the order of GeckoLib's RenderUtils bone and cube rotation. */
+    const geoRotation = (x, y, z) => {
+        const [cx, sx, cy, sy, cz, sz] = [
+            Math.cos(x), Math.sin(x), Math.cos(y), Math.sin(y), Math.cos(z), Math.sin(z)
+        ];
+        return [
+            cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, 0,
+            sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, 0,
+            -sy, cy * sx, cy * cx, 0
+        ];
+    };
+
+    /** Translates to a pivot, rotates, and translates back, all in GeckoLib model space. */
+    const geoPivotRotation = (pivot, rotation) => geoMultiply(
+        geoMultiply(geoTranslation(pivot[0] / 16, pivot[1] / 16, pivot[2] / 16), geoRotation(...rotation)),
+        geoTranslation(-pivot[0] / 16, -pivot[1] / 16, -pivot[2] / 16)
+    );
+
+    const geoVector = (value, fallback = [0, 0, 0]) => Array.isArray(value)
+        && value.length >= 3
+        && value.slice(0, 3).every(Number.isFinite)
+        ? value.slice(0, 3)
+        : fallback;
+
+    const geoUvRotation = value => {
+        const index = Math.trunc((Number(value) || 0) % 360 / 90);
+        return index >= 0 && index <= 3 ? index : Math.floor(Math.abs(value) / 90) % 4;
+    };
+
+    /**
+     * Bakes the bind pose of a GeckoLib/Bedrock `minecraft:geometry` model into the
+     * entity-model format: block units, y up, feet at the origin, front toward +z.
+     * Follows GeckoLib 4 (1.20.1) BakedModelFactory, GeoQuad, RenderUtils, and
+     * GeoEntityRenderer.applyRotations.
+     */
+    const geoModelGeometry = json => {
+        const geometry = Array.isArray(json?.["minecraft:geometry"]) ? json["minecraft:geometry"][0] : null;
+        const bones = Array.isArray(geometry?.bones) ? geometry.bones : null;
+        const textureWidth = Number(geometry?.description?.texture_width) || 16;
+        const textureHeight = Number(geometry?.description?.texture_height) || 16;
+        if (!bones) return null;
+
+        const byName = new Map();
+        bones.forEach(bone => {
+            if (typeof bone?.name === "string") byName.set(bone.name, bone);
+        });
+        const positions = [];
+        const uvs = [];
+        const resolved = new Map();
+        const boneMatrix = (bone, visiting = new Set()) => {
+            if (resolved.has(bone)) return resolved.get(bone);
+            if (visiting.has(bone)) throw new Error(`Cyclic geo bone ${bone.name}`);
+            visiting.add(bone);
+            const parentName = typeof bone.parent === "string" ? bone.parent : null;
+            const parent = parentName === null ? null : byName.get(parentName);
+            if (parentName !== null && !parent) throw new Error(`Undefined geo bone parent ${parentName}`);
+            const pivot = geoVector(bone.pivot);
+            const rotation = geoVector(bone.rotation).map(value => value * Math.PI / 180);
+            const local = geoPivotRotation(
+                [-pivot[0], pivot[1], pivot[2]],
+                [-rotation[0], -rotation[1], rotation[2]]
+            );
+            const matrix = parent ? geoMultiply(boneMatrix(parent, visiting), local) : local;
+            resolved.set(bone, matrix);
+            return matrix;
+        };
+
+        const emit = (matrix, vertices, faceUvs) => {
+            const points = vertices.map(([x, y, z], index) => [
+                -(matrix[0] * x + matrix[1] * y + matrix[2] * z + matrix[3]),
+                matrix[4] * x + matrix[5] * y + matrix[6] * z + matrix[7],
+                -(matrix[8] * x + matrix[9] * y + matrix[10] * z + matrix[11]),
+                faceUvs[index * 2],
+                1 - faceUvs[index * 2 + 1]
+            ]);
+            for (const index of [0, 1, 2, 0, 2, 3]) {
+                positions.push(points[index][0], points[index][1], points[index][2]);
+                uvs.push(points[index][3], points[index][4]);
+            }
+        };
+
+        for (const bone of byName.values()) {
+            if (!Array.isArray(bone.cubes) || !bone.cubes.length) continue;
+            const matrix = boneMatrix(bone);
+            for (const cube of bone.cubes) {
+                const size = geoVector(cube?.size, null);
+                const origin = geoVector(cube?.origin, null);
+                if (!size || !origin) continue;
+                const mirror = cube.mirror === true;
+                const inflate = (Number.isFinite(cube.inflate)
+                    ? cube.inflate
+                    : Number.isFinite(bone.inflate) ? bone.inflate : 0) / 16;
+                const rotation = geoVector(cube.rotation).map(value => value * Math.PI / 180);
+                const pivot = geoVector(cube.pivot);
+                const cubeMatrix = rotation.some(value => value !== 0)
+                    ? geoMultiply(matrix, geoPivotRotation(
+                        [-pivot[0], pivot[1], pivot[2]],
+                        [-rotation[0], -rotation[1], rotation[2]]
+                    ))
+                    : matrix;
+
+                const x0 = -(origin[0] + size[0]) / 16 - inflate;
+                const y0 = origin[1] / 16 - inflate;
+                const z0 = origin[2] / 16 - inflate;
+                const x1 = x0 + size[0] / 16 + inflate * 2;
+                const y1 = y0 + size[1] / 16 + inflate * 2;
+                const z1 = z0 + size[2] / 16 + inflate * 2;
+                const quads = {
+                    west: [[x0, y1, z1], [x0, y1, z0], [x0, y0, z0], [x0, y0, z1]],
+                    east: [[x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [x1, y0, z0]],
+                    north: [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+                    south: [[x1, y1, z1], [x0, y1, z1], [x0, y0, z1], [x1, y0, z1]],
+                    up: [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+                    down: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]]
+                };
+                const boxUv = !cube.uv || Array.isArray(cube.uv);
+                const verticesFor = direction => {
+                    if (direction === "west") return mirror ? quads.east : quads.west;
+                    if (direction === "east") return mirror ? quads.west : quads.east;
+                    if (direction === "up") return mirror && !boxUv ? quads.down : quads.up;
+                    if (direction === "down") return mirror && !boxUv ? quads.up : quads.down;
+                    return quads[direction];
+                };
+                const [sx, sy, sz] = size.map(Math.floor);
+                const [u, v] = boxUv && cube.uv ? cube.uv.map(Number) : [0, 0];
+                const boxRegionsByFace = {
+                    west: [u + sz + sx, v + sz, sz, sy],
+                    east: [u, v + sz, sz, sy],
+                    north: [u + sz, v + sz, sx, sy],
+                    south: [u + sz + sx + sz, v + sz, sx, sy],
+                    up: [u + sz, v, sx, sz],
+                    down: [u + sz + sx, v + sz, sx, -sz]
+                };
+
+                for (const direction of ["west", "east", "north", "south", "up", "down"]) {
+                    let region;
+                    let uvRotation = 0;
+                    if (boxUv) {
+                        region = boxRegionsByFace[direction];
+                    } else {
+                        const face = cube.uv[direction];
+                        if (!face || typeof face !== "object") continue;
+                        const start = Array.isArray(face.uv) ? face.uv : [0, 0];
+                        const extent = Array.isArray(face.uv_size) ? face.uv_size : [0, 0];
+                        region = [start[0], start[1], extent[0], extent[1]].map(Number);
+                        uvRotation = geoUvRotation(face.uv_rotation);
+                    }
+                    if (!region.every(Number.isFinite)) continue;
+                    let left = region[0] / textureWidth;
+                    let right = (region[0] + region[2]) / textureWidth;
+                    const top = region[1] / textureHeight;
+                    const bottom = (region[1] + region[3]) / textureHeight;
+                    if (!mirror) [left, right] = [right, left];
+                    const faceUvs = [
+                        [left, top, right, top, right, bottom, left, bottom],
+                        [right, top, right, bottom, left, bottom, left, top],
+                        [right, bottom, left, bottom, left, top, right, top],
+                        [left, bottom, left, top, right, top, right, bottom]
+                    ][uvRotation];
+                    emit(cubeMatrix, verticesFor(direction), faceUvs);
+                }
+            }
+        }
+        if (!positions.length || !positions.every(Number.isFinite)) return null;
+        return {positions, uvs};
+    };
+
     if (globalThis.__BPM_TEST__) {
         globalThis.__BPM_TEST_API__ = {
             advanceWalkAnimation,
@@ -535,6 +732,8 @@
             entityModelKeys,
             entityTextureKeys,
             firstAnimationFrame,
+            geoModelGeometry,
+            geoModelKeys,
             grayscaleRgba,
             horizontalSpeed,
             inventoryOrder,
@@ -588,6 +787,8 @@
         const metadataCache = new Map();
         const itemIconCache = new Map();
         const entityGeometryCache = new Map();
+        const geoGeometryCache = new Map();
+        const geoMappings = window.__blueMapPlayerModelsGeoModels;
         const locks = playerLocks(window.__blueMapPlayerModelsLocks);
         const hasEquipmentPanel = locks.publishInventories
             || locks.publishHeldItems
@@ -1943,6 +2144,64 @@
             return null;
         }
 
+        function geoModelKey(type) {
+            return geoModelKeys(type, geoMappings).models
+                .find(key => resourceObjectUrl("geo", key)) || null;
+        }
+
+        async function entityTextureCandidates(type) {
+            await resourceReady;
+            return geoModelKey(type)
+                ? geoModelKeys(type, geoMappings).textures
+                : entityTextureKeys(type);
+        }
+
+        function loadGeoGeometry(type) {
+            return resourceReady.then(() => {
+                const key = geoModelKey(type);
+                if (!key) return null;
+                if (!geoGeometryCache.has(key)) {
+                    geoGeometryCache.set(key, fetch(resourceObjectUrl("geo", key))
+                        .then(response => {
+                            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                            return response.json();
+                        })
+                        .then(json => {
+                            const model = geoModelGeometry(json);
+                            if (!model) throw new Error("No renderable cubes");
+                            const geometry = new Three.BufferGeometry();
+                            geometry.setAttribute(
+                                "position",
+                                new Three.Float32BufferAttribute(model.positions, 3)
+                            );
+                            geometry.setAttribute("uv", new Three.Float32BufferAttribute(model.uvs, 2));
+                            geometry.computeBoundingSphere();
+                            geometry.userData.bpmShared = true;
+                            return geometry;
+                        })
+                        .catch(error => {
+                            console.debug(`BlueMap GeckoLib model ${key} is unavailable`, error);
+                            return null;
+                        }));
+                }
+                return geoGeometryCache.get(key);
+            });
+        }
+
+        function upgradeGeoModel(actor) {
+            loadGeoGeometry(actor.data.type).then(geometry => {
+                if (!geometry || actor.removed || actor.exactModel || actor.geoModel) return;
+                const mesh = new Three.Mesh(geometry, actor.material);
+                mesh.name = `geckolib-entity-model-${actor.data.type}`;
+                actor.root.remove(actor.model);
+                disposeEntityFallback(actor);
+                actor.model = mesh;
+                actor.geoModel = true;
+                actor.root.add(mesh);
+                app.mapViewer.redraw();
+            });
+        }
+
         function entityMaterial(actor) {
             let hash = 0;
             for (const character of actor.data.type) {
@@ -1950,7 +2209,7 @@
             }
             const color = new Three.Color().setHSL(((hash >>> 0) % 360) / 360, 0.35, 0.58);
             const value = material(color);
-            getTexture(entityTextureKeys(actor.data.type)).then(texture => {
+            entityTextureCandidates(actor.data.type).then(getTexture).then(texture => {
                 if (!texture || actor.removed) return;
                 value.map = texture;
                 value.color.set(0xffffff);
@@ -2112,6 +2371,7 @@
                 material: null,
                 ownedGeometries: [],
                 exactModel: false,
+                geoModel: false,
                 removed: false
             };
             actor.root.position.copy(actor.target);
@@ -2120,6 +2380,7 @@
             actor.material = entityMaterial(actor);
             actor.model = buildEntityModel(actor);
             actor.root.add(actor.model);
+            if (!actor.exactModel) upgradeGeoModel(actor);
             actor.root.onClick = event => {
                 if (event.data.doubleTap) return false;
                 showEntityPopup(actor);
