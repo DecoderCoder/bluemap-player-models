@@ -373,7 +373,8 @@ final class BlueMapPlayerModelsServer {
                         isSwinging(player),
                         player.getHealth(),
                         player.getMaxHealth(),
-                        player.getFoodData().getFoodLevel()
+                        player.getFoodData().getFoodLevel(),
+                        attachment(player, player.getYHeadRot())
                     )
                 )
             );
@@ -782,6 +783,7 @@ final class BlueMapPlayerModelsServer {
         data.width = source.width;
         data.height = source.height;
         data.variant = source.variant;
+        data.attachment = source.attachment;
         data.unloaded = true;
         data.lastSeen = lastSeen;
         return data;
@@ -830,7 +832,15 @@ final class BlueMapPlayerModelsServer {
         data.width = entity.getBbWidth();
         data.height = entity.getBbHeight();
         data.variant = entity instanceof Boat boat ? boat.getVariant().getSerializedName() : null;
+        data.attachment = attachment(entity, data.yaw);
         return data;
+    }
+
+    /** The BlueMap3D contraption the entity rides or carries, if publishing attachments is on. */
+    private static ContraptionAttachment attachment(Entity entity, float yaw) {
+        return BlueMapPlayerModelsConfig.publishAttachments()
+            ? CreateContraptions.attachment(entity, yaw)
+            : null;
     }
 
     private void snapshot(ServerPlayer player, boolean online) {
@@ -854,6 +864,7 @@ final class BlueMapPlayerModelsServer {
         data.z = player.getZ();
         data.yaw = player.getYHeadRot();
         data.pitch = player.getXRot();
+        data.attachment = online ? attachment(player, data.yaw) : null;
         data.lastSeen = System.currentTimeMillis();
         data.selectedSlot = player.getInventory().selected;
         data.worldId = worldId(player, previous);
@@ -1933,6 +1944,7 @@ final class BlueMapPlayerModelsServer {
                 player.health = null;
                 player.maxHealth = null;
                 player.foodLevel = null;
+                player.attachment = null;
                 applyItemLocks(player);
                 String skinPrefix = SKIN_ASSET_ROOT + "/" + uuid + "-";
                 if (player.skin != null
@@ -2075,7 +2087,8 @@ final class BlueMapPlayerModelsServer {
         boolean swinging,
         float health,
         float maxHealth,
-        int foodLevel
+        int foodLevel,
+        ContraptionAttachment attachment
     ) {}
 
     private record State(List<PlayerData> players, JsonElement entities) {}
@@ -2120,6 +2133,7 @@ final class BlueMapPlayerModelsServer {
         ItemData offHand;
         List<ItemData> armor;
         List<ItemData> inventory;
+        ContraptionAttachment attachment;
     }
 
     private static final class ItemData {
@@ -2160,6 +2174,7 @@ final class BlueMapPlayerModelsServer {
         float height;
         /** Model and texture variant the browser cannot derive from the type, such as boat wood. */
         String variant;
+        ContraptionAttachment attachment;
         Boolean unloaded;
         Long lastSeen;
     }

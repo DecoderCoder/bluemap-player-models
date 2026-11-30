@@ -14,6 +14,7 @@ assert.match(source, /vitals\.setAttribute\("role", "img"\)/);
 const {
     advanceWalkAnimation,
     armorTextureKey,
+    attachedPose,
     boxRegions,
     defaultFaceUv,
     entityFamily,
@@ -30,6 +31,8 @@ const {
     itemVisualKey,
     mapAssetUrl,
     mergePlayerMotion,
+    quaternionYaw,
+    validAttachment,
     minecraftSkinUrl,
     modelOverrideMatches,
     movementFeedAccepted,
@@ -656,5 +659,40 @@ const [boatBottom, boatTop] = axisRange(entityModels.models["minecraft:boat/oak"
 assert.ok(boatBottom > -0.2 && boatTop < 1);
 const ghastPositions = entityModels.models["minecraft:ghast"].positions;
 assert.ok(Math.max(...ghastPositions) - Math.min(...ghastPositions) > 4);
+
+const near = (actual, expected, label) =>
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: ${actual} != ${expected}`);
+const attachment = {id: "create_contraptions/minecraft/overworld/a", offset: [0, 1, 2], yaw: 90};
+assert.equal(validAttachment(attachment), true);
+assert.equal(validAttachment({...attachment, offset: [0, 1]}), false);
+assert.equal(validAttachment({...attachment, yaw: null}), false);
+assert.equal(validAttachment(null), false);
+const unrotated = attachedPose({position: [10.5, 64.5, -3.5], quaternion: [0, 0, 0, 1]}, attachment);
+near(unrotated.x, 10.5, "unrotated x");
+near(unrotated.y, 65.5, "unrotated y");
+near(unrotated.z, -1.5, "unrotated z");
+near(unrotated.yaw, 90, "unrotated yaw");
+const half = Math.SQRT1_2;
+const turnedQuaternion = [0, half, 0, half];
+near(quaternionYaw(turnedQuaternion), -90, "turned object yaw");
+const turned = attachedPose({position: [10.5, 64.5, -3.5], quaternion: turnedQuaternion}, attachment);
+near(turned.x, 12.5, "turned x");
+near(turned.y, 65.5, "turned y");
+near(turned.z, -3.5, "turned z");
+near(turned.yaw, 0, "turned yaw");
+const pitchedQuaternion = [half, 0, 0, half];
+near(quaternionYaw(pitchedQuaternion), 0, "vertical +Z falls back to +X");
+const pitched = attachedPose({position: [0, 0, 0], quaternion: pitchedQuaternion}, attachment);
+near(pitched.x, 0, "pitched x");
+near(pitched.y, -2, "pitched y");
+near(pitched.z, 1, "pitched z");
+assert.deepEqual(
+    mergePlayerMotion({x: 1, lastSeen: 20}, {x: 0, lastSeen: 10, attachment}, 20),
+    {x: 1, lastSeen: 20, attachment: null}
+);
+assert.deepEqual(
+    mergePlayerMotion({x: 1, lastSeen: 20, attachment}, {x: 0, lastSeen: 10}, 20),
+    {x: 1, lastSeen: 20, attachment}
+);
 
 console.log("player-models self-check passed");

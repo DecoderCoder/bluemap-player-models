@@ -8,6 +8,8 @@
     const PLAYER_LIVE_PATH = "/bluemap-player-models/live";
     const STORAGE_KEY = "bluemap-player-models-settings-v2";
     const REFRESH_INTERVALS = [1000, 2000, 5000, 10000, 30000];
+    const ATTACHMENT_BLEND_MS = 250;
+    const ATTACHMENT_STALE_MS = 500;
     const PLAYER_MOTION_FIELDS = [
         "x", "y", "z", "yaw", "pitch", "moving", "sprinting", "crouching",
         "swinging", "health", "maxHealth", "foodLevel", "lastSeen"
@@ -248,7 +250,52 @@
         PLAYER_MOTION_FIELDS.forEach(field => {
             if (field in current) merged[field] = current[field];
         });
+        if ("attachment" in current || "attachment" in incoming) {
+            merged.attachment = current.attachment ?? null;
+        }
         return merged;
+    };
+
+    /** Whether a published BlueMap3D attachment is well formed. */
+    const validAttachment = attachment => typeof attachment?.id === "string"
+        && attachment.id.length > 0
+        && Array.isArray(attachment.offset)
+        && attachment.offset.length === 3
+        && attachment.offset.every(Number.isFinite)
+        && Number.isFinite(attachment.yaw);
+
+    /** Rotates [x, y, z] by the unit quaternion [x, y, z, w]. */
+    const rotateByQuaternion = ([qx, qy, qz, qw], [x, y, z]) => {
+        const tx = 2 * (qy * z - qz * y);
+        const ty = 2 * (qz * x - qx * z);
+        const tz = 2 * (qx * y - qy * x);
+        return [
+            x + qw * tx + qy * tz - qz * ty,
+            y + qw * ty + qz * tx - qx * tz,
+            z + qw * tz + qx * ty - qy * tx
+        ];
+    };
+
+    /**
+     * Minecraft yaw in degrees the rotated +Z axis faces, or the yaw implied by the rotated
+     * +X axis when +Z points almost straight up or down; matches the server's rule.
+     */
+    const quaternionYaw = quaternion => {
+        const [fx, , fz] = rotateByQuaternion(quaternion, [0, 0, 1]);
+        if (Math.hypot(fx, fz) >= 1e-3) return Math.atan2(-fx, fz) * 180 / Math.PI;
+        const [rx, , rz] = rotateByQuaternion(quaternion, [1, 0, 0]);
+        return Math.atan2(rz, rx) * 180 / Math.PI;
+    };
+
+    /** World position and yaw in degrees of an entity attached to a rendered object transform. */
+    const attachedPose = (transform, attachment) => {
+        const [ox, oy, oz] = rotateByQuaternion(transform.quaternion, attachment.offset);
+        return {
+            x: transform.position[0] + ox,
+            y: transform.position[1] + oy,
+            z: transform.position[2] + oz,
+            yaw: quaternionYaw(transform.quaternion) + attachment.yaw
+        };
     };
 
     const splitId = id => {
@@ -796,6 +843,7 @@
         globalThis.__BPM_TEST_API__ = {
             advanceWalkAnimation,
             armorTextureKey,
+            attachedPose,
             boxRegions,
             defaultFaceUv,
             entityFamily,
@@ -828,6 +876,8 @@
             playerVitals,
             playerVitalsText,
             mergePlayerMotion,
+            quaternionYaw,
+            validAttachment,
             resolveTextureReference,
             sampledHorizontalSpeed,
             syncSlotNodes,
@@ -858,6 +908,10 @@
         const gallery = new Map();
         const textureCache = new Map();
         const modelCache = new Map();
+        const attachmentTransform = {position: [0, 0, 0], quaternion: [0, 0, 0, 1]};
+        const attachmentTarget = new Three.Vector3();
+        let attachmentApi = null;
+        let attachmentUnsubscribe = null;
         const modelJsonCache = new Map();
         const metadataCache = new Map();
         const itemIconCache = new Map();
@@ -2478,7 +2532,7 @@
             actor.target.set(data.x, data.y, data.z);
             actor.targetYaw = -Three.MathUtils.degToRad(data.yaw || 0);
             actor.root.visible = settings.entities;
-            if (data.unloaded) {
+            if (data.unloaded && !actor.follow) {
                 actor.root.position.copy(actor.target);
                 actor.root.rotation.y = actor.targetYaw;
             }
@@ -2787,6 +2841,7 @@
                     sprinting: !!data.sprinting,
                     crouching: !!data.crouching,
                     swinging: !!data.swinging,
+                    attachment: data.attachment ?? null,
                     lastSeen: sampledAt
                 });
                 changed = true;
@@ -3094,9 +3149,11 @@
                     applyPlayerVisibility(actor);
                 }
 
+                const attached = followsAttachment(actor, now);
+                changed ||= attached && now - actor.follow.since < ATTACHMENT_BLEND_MS;
                 const remaining = actor.positionAnchor.position.distanceTo(actor.target);
-                const moving = remaining > 0.001;
-                const walking = Math.hypot(
+                const moving = !attached && remaining > 0.001;
+                const walking = !attached && Math.hypot(
                     actor.positionAnchor.position.x - actor.target.x,
                     actor.positionAnchor.position.z - actor.target.z
                 ) > 0.001;
@@ -3109,7 +3166,7 @@
                     changed = true;
                 }
 
-                const turn = Math.atan2(
+                const turn = attached ? 0 : Math.atan2(
                     Math.sin(actor.targetYaw - actor.model.rotation.y),
                     Math.cos(actor.targetYaw - actor.model.rotation.y)
                 );
@@ -3117,12 +3174,7 @@
                 actor.head.rotation.x += (
                     Three.MathUtils.degToRad(actor.data.pitch || 0) - actor.head.rotation.x
                 ) * blend;
-                actor.followMarker.position.copy(actor.positionAnchor.position);
-                actor.followMarker.position.y += actor.data.crouching ? 1.27 : 1.62;
-                actor.followMarker.rotation.yaw = -Three.MathUtils.radToDeg(actor.model.rotation.y);
-                actor.followMarker.rotation.pitch = Three.MathUtils.radToDeg(actor.head.rotation.x);
-                actor.lookIndicator.rotation.y = actor.model.rotation.y;
-                actor.lookIndicator.rotation.x = actor.head.rotation.x;
+                syncPlayerMarker(actor);
                 const following = isFollowing(actor);
                 if (actor.lookIndicator.visible !== following
                     && settings.playerModels
@@ -3171,6 +3223,10 @@
             });
 
             entities.forEach(actor => {
+                if (followsAttachment(actor, now)) {
+                    changed ||= now - actor.follow.since < ATTACHMENT_BLEND_MS;
+                    return;
+                }
                 actor.root.position.lerp(actor.target, blend);
                 const turn = Math.atan2(
                     Math.sin(actor.targetYaw - actor.root.rotation.y),
@@ -3180,7 +3236,100 @@
                 changed ||= actor.root.position.distanceToSquared(actor.target) > 0.0001
                     || Math.abs(turn) > 0.001;
             });
+            syncAttachmentSubscription();
             if (changed) app.mapViewer.redraw();
+        }
+
+        function syncPlayerMarker(actor) {
+            actor.followMarker.position.copy(actor.positionAnchor.position);
+            actor.followMarker.position.y += actor.data.crouching ? 1.27 : 1.62;
+            actor.followMarker.rotation.yaw = -Three.MathUtils.radToDeg(actor.model.rotation.y);
+            actor.followMarker.rotation.pitch = Three.MathUtils.radToDeg(actor.head.rotation.x);
+            actor.lookIndicator.rotation.y = actor.model.rotation.y;
+            actor.lookIndicator.rotation.x = actor.head.rotation.x;
+        }
+
+        /** BlueMap3D's object lookup, once its script has attached to the viewer. */
+        function bluemap3dApi() {
+            const api = window.__bluemap3d;
+            return api?.apiVersion >= 1
+                && typeof api.objectTransform === "function"
+                && typeof api.onFrame === "function"
+                ? api
+                : null;
+        }
+
+        /** Keeps one BlueMap3D frame subscription while any actor carries an attachment. */
+        function syncAttachmentSubscription() {
+            let attached = false;
+            players.forEach(actor => attached ||= validAttachment(actor.data.attachment));
+            entities.forEach(actor => attached ||= validAttachment(actor.data.attachment));
+            const api = attached ? bluemap3dApi() : null;
+            if (api === attachmentApi) return;
+            attachmentUnsubscribe?.();
+            attachmentUnsubscribe = null;
+            attachmentApi = api;
+            players.forEach(detachActor);
+            entities.forEach(detachActor);
+            if (api) attachmentUnsubscribe = api.onFrame(followAttachments);
+        }
+
+        /** Whether the actor is driven by its BlueMap3D object; detaches it if frames stopped. */
+        function followsAttachment(actor, now) {
+            if (!actor.follow) return false;
+            if (now - actor.follow.at < ATTACHMENT_STALE_MS) return true;
+            detachActor(actor);
+            return false;
+        }
+
+        function detachActor(actor) {
+            if (!actor.follow) return;
+            actor.follow = null;
+            if (actor.positionAnchor) {
+                actor.motionSpeed = interpolationSpeed(
+                    actor.positionAnchor.position.distanceTo(actor.target),
+                    ATTACHMENT_BLEND_MS
+                );
+            }
+        }
+
+        /** Places attached actors on their objects as BlueMap3D drew them this frame. */
+        function followAttachments() {
+            const now = performance.now();
+            players.forEach(actor => {
+                if (followAttachment(actor, actor.positionAnchor.position, actor.model.rotation, now)) {
+                    syncPlayerMarker(actor);
+                }
+            });
+            entities.forEach(actor => followAttachment(actor, actor.root.position, actor.root.rotation, now));
+        }
+
+        /**
+         * Moves one actor onto its object's rendered transform, blending in from its own pose
+         * over ATTACHMENT_BLEND_MS after it attaches. Falls back to normal smoothing when the
+         * object does not resolve.
+         */
+        function followAttachment(actor, position, rotation, now) {
+            const attachment = actor.data.attachment;
+            const transform = attachmentApi && validAttachment(attachment)
+                ? attachmentApi.objectTransform(attachment.id, attachmentTransform)
+                : null;
+            if (!transform) {
+                detachActor(actor);
+                return false;
+            }
+            const pose = attachedPose(transform, attachment);
+            if (![pose.x, pose.y, pose.z, pose.yaw].every(Number.isFinite)) {
+                detachActor(actor);
+                return false;
+            }
+            actor.follow ||= {since: now};
+            actor.follow.at = now;
+            const weight = Math.min(1, (now - actor.follow.since) / ATTACHMENT_BLEND_MS);
+            position.lerp(attachmentTarget.set(pose.x, pose.y, pose.z), weight);
+            const yaw = -Three.MathUtils.degToRad(pose.yaw);
+            rotation.y += Math.atan2(Math.sin(yaw - rotation.y), Math.cos(yaw - rotation.y)) * weight;
+            return true;
         }
 
         const initials = id => (splitId(id)?.path || "?").split("_")
@@ -3197,6 +3346,7 @@
         document.addEventListener("visibilitychange", updateMovementPolling);
         app.events.addEventListener("bluemapMapChanged", resetForMap);
         app.events.addEventListener("bluemapRenderFrame", animate);
+        window.addEventListener("bluemap3dReady", () => app.mapViewer.redraw());
         resetForMap();
         queueNextRefresh();
     };

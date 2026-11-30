@@ -28,6 +28,7 @@ final class BlueMapPlayerModelsConfig {
     private static final ForgeConfigSpec.BooleanValue REQUIRE_MODEL;
     private static final ForgeConfigSpec.ConfigValue<List<? extends String>> MODEL_ALIASES;
     private static final ForgeConfigSpec.ConfigValue<List<? extends String>> GEO_MODELS;
+    private static final ForgeConfigSpec.BooleanValue BLUEMAP3D_ATTACHMENTS;
 
     static final ForgeConfigSpec SPEC;
 
@@ -114,6 +115,13 @@ final class BlueMapPlayerModelsConfig {
         )
             .defineListAllowEmpty(List.of("geoModels"), List::of, entry -> entry instanceof String);
         BUILDER.pop();
+        BUILDER.comment("Optional integration with BlueMap3D's Create contraptions.").push("bluemap3d");
+        BLUEMAP3D_ATTACHMENTS = BUILDER.comment(
+            "Publish which Create contraption an entity or player rides or carries, so browsers with",
+            "BlueMap3D draw them moving together. Has no effect without Create."
+        )
+            .define("publishAttachments", true);
+        BUILDER.pop();
         SPEC = BUILDER.build();
     }
 
@@ -180,5 +188,9 @@ final class BlueMapPlayerModelsConfig {
 
     static List<? extends String> entityModelAliases() {
         return MODEL_ALIASES.get();
+    }
+
+    static boolean publishAttachments() {
+        return BLUEMAP3D_ATTACHMENTS.get();
     }
 }

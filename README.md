@@ -171,6 +171,32 @@ Limits: no animations, no per-entity variants (one texture per entity type,
 e.g. the default mallard and goose, not females, breeds, or ducklings), no baby
 scaling, and no GeckoLib render layers or custom bone renderers.
 
+## BlueMap3D integration
+
+With [Create](https://modrinth.com/mod/create) and BlueMap3D installed, entities
+and players physically tied to a Create contraption move with BlueMap3D's mesh
+instead of drifting against it: the minecart under a minecart contraption, and
+anything seated on a contraption or a train carriage. Neither mod is a
+dependency; Create is read through reflection and the browser feature-detects
+BlueMap3D's `window.__bluemap3d` lookup.
+
+On each refresh the server adds an `attachment` to such an entity or online
+player: the BlueMap3D object id (`create_contraptions/<dim ns>/<dim path>/<uuid>`,
+or `.../<train uuid>/<carriage index>` for carriages), the entity's offset from
+the object's pivot in the object's local frame, and its yaw relative to the
+object. The browser then places the actor on the object as BlueMap3D draws it
+in that frame, blending over a quarter second when it attaches or detaches. If
+the object is not drawn (BlueMap3D missing, mesh still loading, another map),
+the actor keeps its normal smoothed movement. Remembered entities in unloaded
+chunks keep their last attachment, matching BlueMap3D's frozen contraptions.
+
+Set `publishAttachments = false` in the `bluemap3d` section to turn it off. If
+Create's contraption members cannot be read, attachments are disabled for the
+session with one debug log line. Only yaw follows the object: pitch and roll of
+a tilted or rotating contraption move the attached actor's position but do not
+tilt its model, and the yaw is undefined for a contraption whose forward axis
+points straight up or down.
+
 ## BETA same-port live updates
 
 Real-time movement is enabled by default. Turn off the `BETA` switch in the
