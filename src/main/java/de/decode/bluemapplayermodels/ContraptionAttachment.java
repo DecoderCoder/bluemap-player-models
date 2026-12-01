@@ -1,11 +1,11 @@
 package de.decode.bluemapplayermodels;
 
 /**
- * An entity's pose relative to a BlueMap3D object, so the browser can place it on the
- * object's rendered transform: {@code world = position + rotation * offset} and
- * {@code yaw = objectYaw(rotation) + yaw}.
+ * An entity's pose relative to the thing that carries it - a BlueMap3D object or the
+ * entity it rides - so the browser can place it on the carrier's rendered transform:
+ * {@code world = position + rotation * offset} and {@code yaw = objectYaw(rotation) + yaw}.
  *
- * @param id BlueMap3D feed id of the object
+ * @param id BlueMap3D feed id of the object, or the UUID of the ridden entity
  * @param offset entity position minus object position, in the object's local frame
  * @param yaw entity yaw minus the object's yaw, in degrees within [-180, 180)
  */
@@ -38,6 +38,25 @@ record ContraptionAttachment(String id, double[] offset, float yaw) {
         };
         float relativeYaw = (float) wrapDegrees(yaw - objectYaw(xAxis, zAxis));
         return new ContraptionAttachment(id, offset, relativeYaw);
+    }
+
+    /** Expresses an entity pose in the frame of a carrier that is only turned by its Minecraft yaw. */
+    static ContraptionAttachment relativeToYaw(
+        String id,
+        double[] origin,
+        float carrierYaw,
+        double x,
+        double y,
+        double z,
+        float yaw
+    ) {
+        double radians = Math.toRadians(carrierYaw);
+        double sin = Math.sin(radians);
+        double cos = Math.cos(radians);
+        return relative(
+            id, origin, new double[] {cos, 0, sin}, new double[] {0, 1, 0}, new double[] {-sin, 0, cos},
+            x, y, z, yaw
+        );
     }
 
     /**

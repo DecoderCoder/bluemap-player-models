@@ -266,6 +266,18 @@ assert.equal(walkPose.rightArmX, -0.5);
 assert.equal(walkPose.rightLegX, 0.7);
 assert.equal(runPose.rightArmX, -1);
 assert.equal(runPose.rightLegX, 1.4);
+const sitPose = playerAnimationPose(1, 1, 0, {online: true, moving: true, sitting: true}, true);
+assert.equal(sitPose.animated, false);
+assert.equal(sitPose.rightLegX, -1.4137167);
+assert.equal(sitPose.leftLegX, -1.4137167);
+assert.equal(sitPose.rightLegRoll, -Math.PI / 10);
+assert.equal(sitPose.leftLegRoll, Math.PI / 10);
+assert.equal(sitPose.rightArmX, -Math.PI / 5);
+assert.equal(walkPose.rightLegRoll, 0);
+assert.deepEqual(
+    mergePlayerMotion({x: 1, lastSeen: 20, mount: {id: "boat"}}, {x: 0, lastSeen: 10}, 20),
+    {x: 1, lastSeen: 20, mount: {id: "boat"}}
+);
 const crouchPose = playerAnimationPose(
     0,
     0,

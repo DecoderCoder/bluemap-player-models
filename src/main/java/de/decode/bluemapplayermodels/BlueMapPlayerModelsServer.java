@@ -358,6 +358,7 @@ final class BlueMapPlayerModelsServer {
             if (!api.getWebApp().getPlayerVisibility(player.getUUID())) {
                 continue;
             }
+            ContraptionAttachment attachment = attachment(player, player.getYHeadRot());
             api.getWorld(player.serverLevel()).ifPresent(world ->
                 playersByWorld.computeIfAbsent(world.getId(), ignored -> new ArrayList<>()).add(
                     new LivePlayerData(
@@ -374,7 +375,9 @@ final class BlueMapPlayerModelsServer {
                         player.getHealth(),
                         player.getMaxHealth(),
                         player.getFoodData().getFoodLevel(),
-                        attachment(player, player.getYHeadRot())
+                        attachment,
+                        mount(player, player.getYHeadRot(), attachment),
+                        sitting(player)
                     )
                 )
             );
@@ -784,6 +787,7 @@ final class BlueMapPlayerModelsServer {
         data.height = source.height;
         data.variant = source.variant;
         data.attachment = source.attachment;
+        data.mount = source.mount;
         data.unloaded = true;
         data.lastSeen = lastSeen;
         return data;
@@ -833,7 +837,35 @@ final class BlueMapPlayerModelsServer {
         data.height = entity.getBbHeight();
         data.variant = entity instanceof Boat boat ? boat.getVariant().getSerializedName() : null;
         data.attachment = attachment(entity, data.yaw);
+        data.mount = mount(entity, data.yaw, data.attachment);
         return data;
+    }
+
+    /**
+     * The entity's pose on the entity it rides, or {@code null} when it rides nothing or
+     * {@code attachment} already puts it on a BlueMap3D object. The vehicle's frame is its
+     * published position and yaw.
+     */
+    private static ContraptionAttachment mount(Entity entity, float yaw, ContraptionAttachment attachment) {
+        Entity vehicle = entity.getVehicle();
+        if (vehicle == null || attachment != null) {
+            return null;
+        }
+        return ContraptionAttachment.relativeToYaw(
+            vehicle.getStringUUID(),
+            new double[] {vehicle.getX(), vehicle.getY(), vehicle.getZ()},
+            vehicle.getYRot(),
+            entity.getX(),
+            entity.getY(),
+            entity.getZ(),
+            yaw
+        );
+    }
+
+    /** Whether the entity is drawn seated, by the rule Minecraft's own renderer uses. */
+    private static boolean sitting(Entity entity) {
+        Entity vehicle = entity.getVehicle();
+        return vehicle != null && vehicle.shouldRiderSit();
     }
 
     /** The BlueMap3D contraption the entity rides or carries, if publishing attachments is on. */
@@ -865,6 +897,8 @@ final class BlueMapPlayerModelsServer {
         data.yaw = player.getYHeadRot();
         data.pitch = player.getXRot();
         data.attachment = online ? attachment(player, data.yaw) : null;
+        data.mount = online ? mount(player, data.yaw, data.attachment) : null;
+        data.sitting = online && sitting(player);
         data.lastSeen = System.currentTimeMillis();
         data.selectedSlot = player.getInventory().selected;
         data.worldId = worldId(player, previous);
@@ -1945,6 +1979,8 @@ final class BlueMapPlayerModelsServer {
                 player.maxHealth = null;
                 player.foodLevel = null;
                 player.attachment = null;
+                player.mount = null;
+                player.sitting = false;
                 applyItemLocks(player);
                 String skinPrefix = SKIN_ASSET_ROOT + "/" + uuid + "-";
                 if (player.skin != null
@@ -2088,7 +2124,9 @@ final class BlueMapPlayerModelsServer {
         float health,
         float maxHealth,
         int foodLevel,
-        ContraptionAttachment attachment
+        ContraptionAttachment attachment,
+        ContraptionAttachment mount,
+        boolean sitting
     ) {}
 
     private record State(List<PlayerData> players, JsonElement entities) {}
@@ -2134,6 +2172,8 @@ final class BlueMapPlayerModelsServer {
         List<ItemData> armor;
         List<ItemData> inventory;
         ContraptionAttachment attachment;
+        ContraptionAttachment mount;
+        boolean sitting;
     }
 
     private static final class ItemData {
@@ -2175,6 +2215,7 @@ final class BlueMapPlayerModelsServer {
         /** Model and texture variant the browser cannot derive from the type, such as boat wood. */
         String variant;
         ContraptionAttachment attachment;
+        ContraptionAttachment mount;
         Boolean unloaded;
         Long lastSeen;
     }

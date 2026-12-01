@@ -33,6 +33,12 @@ public final class ContraptionAttachmentSelfTest {
         require(near(ContraptionAttachment.objectYaw(pitchedX, pitchedZ), 0),
             "vertical +Z did not fall back to the +X axis");
 
+        ContraptionAttachment mounted = ContraptionAttachment.relativeToYaw(
+            "boat", origin, 90, 9.5, 64.25, -3.5, 120
+        );
+        requireOffset(mounted, 0, -0.25, 1, "rider ahead of a west-facing vehicle is not at +Z");
+        require(near(mounted.yaw(), 30), "mounted relative yaw is wrong");
+
         require(ContraptionAttachment.wrapDegrees(190) == -170, "wrap above 180 is wrong");
         require(ContraptionAttachment.wrapDegrees(-180) == -180, "wrap of -180 is wrong");
         require(ContraptionAttachment.wrapDegrees(540) == -180, "wrap of 540 is wrong");

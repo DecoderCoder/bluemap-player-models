@@ -10,9 +10,11 @@
     const REFRESH_INTERVALS = [1000, 2000, 5000, 10000, 30000];
     const ATTACHMENT_BLEND_MS = 250;
     const ATTACHMENT_STALE_MS = 500;
+    const FOLLOW_OBJECT = "object";
+    const FOLLOW_MOUNT = "mount";
     const PLAYER_MOTION_FIELDS = [
         "x", "y", "z", "yaw", "pitch", "moving", "sprinting", "crouching",
-        "swinging", "health", "maxHealth", "foodLevel", "lastSeen"
+        "sitting", "swinging", "health", "maxHealth", "foodLevel", "lastSeen"
     ];
 
     const boxRegions = (x, y, width, height, depth) => [
@@ -198,7 +200,8 @@
     const playerAnimationPose = (walkPosition, walkAmount, now, data, enabled) => {
         const online = !!data?.online;
         const crouching = enabled && online && !!data?.crouching;
-        const amount = enabled && online
+        const sitting = online && !!data?.sitting;
+        const amount = enabled && online && !sitting
             ? Math.max(0, Math.min(1, Number(walkAmount) || 0))
             : 0;
         const walking = amount > 0.001;
@@ -206,8 +209,10 @@
         // Minecraft 1.20.1 HumanoidModel.setupAnim gait.
         const wave = walking ? Math.cos((Number(walkPosition) || 0) * 0.6662) : 0;
         const crouch = crouching ? 1 : 0;
-        let rightArm = -wave * amount + crouch * 0.4;
-        let leftArm = wave * amount + crouch * 0.4;
+        // Minecraft 1.20.1 HumanoidModel riding pose; the leg splay is its 18 degrees.
+        const seat = sitting ? 1 : 0;
+        let rightArm = -wave * amount + crouch * 0.4 - Math.PI / 5 * seat;
+        let leftArm = wave * amount + crouch * 0.4 - Math.PI / 5 * seat;
         const mining = enabled && online && !!data?.swinging;
         if (mining) {
             const chop = -1.05 + Math.sin(now * 0.025) * 0.5;
@@ -230,8 +235,10 @@
             bodyX: 0.5 * crouch,
             rightArmX: rightArm,
             leftArmX: leftArm,
-            rightLegX: wave * 1.4 * amount,
-            leftLegX: -wave * 1.4 * amount
+            rightLegX: sitting ? -1.4137167 : wave * 1.4 * amount,
+            leftLegX: sitting ? -1.4137167 : -wave * 1.4 * amount,
+            rightLegRoll: sitting ? -Math.PI / 10 : 0,
+            leftLegRoll: sitting ? Math.PI / 10 : 0
         };
     };
 
@@ -250,13 +257,13 @@
         PLAYER_MOTION_FIELDS.forEach(field => {
             if (field in current) merged[field] = current[field];
         });
-        if ("attachment" in current || "attachment" in incoming) {
-            merged.attachment = current.attachment ?? null;
-        }
+        ["attachment", "mount"].forEach(field => {
+            if (field in current || field in incoming) merged[field] = current[field] ?? null;
+        });
         return merged;
     };
 
-    /** Whether a published BlueMap3D attachment is well formed. */
+    /** Whether a published attachment, to a BlueMap3D object or a ridden entity, is well formed. */
     const validAttachment = attachment => typeof attachment?.id === "string"
         && attachment.id.length > 0
         && Array.isArray(attachment.offset)
@@ -910,6 +917,8 @@
         const modelCache = new Map();
         const attachmentTransform = {position: [0, 0, 0], quaternion: [0, 0, 0, 1]};
         const attachmentTarget = new Three.Vector3();
+        const mountTransform = {position: [0, 0, 0], quaternion: [0, 0, 0, 1]};
+        const mountPrevious = new Three.Vector3();
         let attachmentApi = null;
         let attachmentUnsubscribe = null;
         const modelJsonCache = new Map();
@@ -2840,8 +2849,10 @@
                     moving: !!data.moving,
                     sprinting: !!data.sprinting,
                     crouching: !!data.crouching,
+                    sitting: !!data.sitting,
                     swinging: !!data.swinging,
                     attachment: data.attachment ?? null,
+                    mount: data.mount ?? null,
                     lastSeen: sampledAt
                 });
                 changed = true;
@@ -3215,7 +3226,9 @@
                     [actor.rightArm.rotation, "x", pose.rightArmX],
                     [actor.leftArm.rotation, "x", pose.leftArmX],
                     [actor.rightLeg.rotation, "x", pose.rightLegX],
-                    [actor.leftLeg.rotation, "x", pose.leftLegX]
+                    [actor.leftLeg.rotation, "x", pose.leftLegX],
+                    [actor.rightLeg.rotation, "z", pose.rightLegRoll],
+                    [actor.leftLeg.rotation, "z", pose.leftLegRoll]
                 ].forEach(([target, property, value]) => {
                     target[property] = value;
                 });
@@ -3237,6 +3250,7 @@
                     || Math.abs(turn) > 0.001;
             });
             syncAttachmentSubscription();
+            changed = followMounts(now) || changed;
             if (changed) app.mapViewer.redraw();
         }
 
@@ -3269,17 +3283,21 @@
             attachmentUnsubscribe?.();
             attachmentUnsubscribe = null;
             attachmentApi = api;
-            players.forEach(detachActor);
-            entities.forEach(detachActor);
+            players.forEach(detachFromObject);
+            entities.forEach(detachFromObject);
             if (api) attachmentUnsubscribe = api.onFrame(followAttachments);
         }
 
-        /** Whether the actor is driven by its BlueMap3D object; detaches it if frames stopped. */
+        /** Whether the actor is driven by its carrier; detaches it if the carrier's frames stopped. */
         function followsAttachment(actor, now) {
             if (!actor.follow) return false;
             if (now - actor.follow.at < ATTACHMENT_STALE_MS) return true;
             detachActor(actor);
             return false;
+        }
+
+        function detachFromObject(actor) {
+            if (actor.follow?.by === FOLLOW_OBJECT) detachActor(actor);
         }
 
         function detachActor(actor) {
@@ -3304,26 +3322,61 @@
             entities.forEach(actor => followAttachment(actor, actor.root.position, actor.root.rotation, now));
         }
 
-        /**
-         * Moves one actor onto its object's rendered transform, blending in from its own pose
-         * over ATTACHMENT_BLEND_MS after it attaches. Falls back to normal smoothing when the
-         * object does not resolve.
-         */
+        /** Moves one actor onto its BlueMap3D object's rendered transform; see follow. */
         function followAttachment(actor, position, rotation, now) {
             const attachment = actor.data.attachment;
             const transform = attachmentApi && validAttachment(attachment)
                 ? attachmentApi.objectTransform(attachment.id, attachmentTransform)
                 : null;
-            if (!transform) {
-                detachActor(actor);
+            return follow(actor, position, rotation, transform, attachment, FOLLOW_OBJECT, now);
+        }
+
+        /**
+         * Places riders on the entities they ride as those were drawn this frame, unless a
+         * BlueMap3D object drives them. A ridden entity that is itself a rider trails its own
+         * vehicle by a frame. Returns whether any rider moved.
+         */
+        function followMounts(now) {
+            let moved = false;
+            const place = (actor, position, rotation) => {
+                if (actor.follow?.by === FOLLOW_OBJECT) return;
+                const mount = actor.data.mount;
+                const vehicle = validAttachment(mount) ? entities.get(mount.id) : null;
+                let transform = null;
+                if (vehicle && vehicle !== actor) {
+                    const half = vehicle.root.rotation.y / 2;
+                    vehicle.root.position.toArray(mountTransform.position);
+                    mountTransform.quaternion[1] = Math.sin(half);
+                    mountTransform.quaternion[3] = Math.cos(half);
+                    transform = mountTransform;
+                }
+                mountPrevious.copy(position);
+                const yaw = rotation.y;
+                if (follow(actor, position, rotation, transform, mount, FOLLOW_MOUNT, now)) {
+                    moved ||= mountPrevious.distanceToSquared(position) > 1e-8
+                        || Math.abs(rotation.y - yaw) > 1e-4;
+                }
+            };
+            entities.forEach(actor => place(actor, actor.root.position, actor.root.rotation));
+            players.forEach(actor => {
+                place(actor, actor.positionAnchor.position, actor.model.rotation);
+                if (actor.follow?.by === FOLLOW_MOUNT) syncPlayerMarker(actor);
+            });
+            return moved;
+        }
+
+        /**
+         * Moves one actor onto the pose its attachment has on a carrier's transform, blending
+         * in from its own pose over ATTACHMENT_BLEND_MS after it attaches. Without a transform
+         * it stops following that kind of carrier and falls back to normal smoothing.
+         */
+        function follow(actor, position, rotation, transform, attachment, by, now) {
+            const pose = transform ? attachedPose(transform, attachment) : null;
+            if (!pose || ![pose.x, pose.y, pose.z, pose.yaw].every(Number.isFinite)) {
+                if (actor.follow?.by === by) detachActor(actor);
                 return false;
             }
-            const pose = attachedPose(transform, attachment);
-            if (![pose.x, pose.y, pose.z, pose.yaw].every(Number.isFinite)) {
-                detachActor(actor);
-                return false;
-            }
-            actor.follow ||= {since: now};
+            if (actor.follow?.by !== by) actor.follow = {since: now, by};
             actor.follow.at = now;
             const weight = Math.min(1, (now - actor.follow.since) / ATTACHMENT_BLEND_MS);
             position.lerp(attachmentTarget.set(pose.x, pose.y, pose.z), weight);
