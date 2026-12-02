@@ -29,6 +29,9 @@ Loaded entities rendered alongside players:
 - Historical offline players imported from Minecraft's existing `playerdata`
 - Up to 128 loaded non-player entities per mapped world, with extracted vanilla
   textures and exact baked 1.20.1 model-layer geometry
+- Entities at their last known positions in unloaded chunks, persisted
+  across restarts: non-despawning mobs (named, tamed, animals, villagers,
+  golems), boats, minecarts, armor stands, and item frames or paintings
 - BlueMap-styled, responsive settings and inventory side panels
 - Stable inventory slots that do not blink when live data refreshes
 - Independent 1-30 second player and entity display-update intervals
@@ -46,13 +49,18 @@ deterministic frame from animated item textures.
 Minecraft entity geometry is Java code rather than resource-pack model JSON. The
 build therefore bakes Forge's mapped Minecraft 1.20.1 model layers into a compact
 browser asset. Vanilla entities with a matching layer use its exact cuboids,
-rotations, inflation, omitted faces, and UV layout; unsupported and modded
-entities retain the deterministic family fallback. State-only renderer layers,
-`builtin/entity`, Forge custom model loaders, live compass/clock properties, and
-other client-only renderers use deterministic fallbacks because a dedicated
-server cannot run Minecraft's client renderer. Mod armor using the normal
-`ArmorMaterial` texture convention is resolved exactly; armor supplied only
-through a client-side custom renderer cannot be.
+rotations, inflation, omitted faces, and UV layout, posed with their vanilla
+renderer's offsets and rotations: mobs, armor stands, every boat, chest boat,
+and raft wood type (picked from the boat's published variant), all minecart
+variants (without the block inside), leash knots, wither skulls, and shulker
+bullets. Slimes and magma cubes (size-dependent), the ender dragon, end
+crystals, evoker fangs, tridents, and llama spit (animation- or pitch-driven
+renderers) keep the fallback, as do unsupported and modded entities.
+State-only renderer layers, `builtin/entity`, Forge custom model loaders, live
+compass/clock properties, and other client-only renderers use deterministic
+fallbacks because a dedicated server cannot run Minecraft's client renderer.
+Mod armor using the normal `ArmorMaterial` texture convention is resolved
+exactly; armor supplied only through a client-side custom renderer cannot be.
 
 ## Requirements
 
@@ -63,6 +71,10 @@ through a client-side custom renderer cannot be.
 
 Use `bluemap-5.12-mc1.20-6-forge.jar`; the unqualified
 `bluemap-5.12-forge.jar` targets newer Minecraft versions.
+
+Newer BlueMap builds for Minecraft 1.20.1 load as well. BlueMap 5.13 changed
+its built-in webserver, so the BETA same-port live updates do not register
+there and player movement uses JSON polling.
 
 ## Install
 
@@ -89,9 +101,25 @@ Forge creates `config/bluemap_player_models-common.toml` on first start. Its
 intervals. For example, set `playerVitals = true` to show the heart and food
 trackers by default, or set any feature to `false` to default it off.
 
+The `entities` section is server-side. `unloadedEntityLimit` (default 256,
+0 disables) caps remembered entities in unloaded chunks per world; the least
+recently seen are dropped first. They are saved with logout snapshots and
+dropped once their chunk loads without them.
+
 These are defaults, not locks: settings already saved in a visitor's browser
 take precedence. Clear that site's browser storage to apply new defaults to an
 existing visitor, and restart the server after changing the file.
+
+The `serverLocks` section holds `publishInventories`, `publishHeldItems`, and
+`publishArmor` (all `true` by default). Setting one to `false` keeps that data
+out of everything the add-on publishes, including logout and imported
+`playerdata` snapshots, and removes the matching UI: armor layers and their
+toggle, held-item icons, and the inventory panel. With inventories off but held
+items or armor on, the player popup offers an "Equipment" panel without the
+inventory grid; with all three off there is no panel. Locks are enforced by the
+server and cannot be overridden in the browser. Data previously saved for
+offline players is not published and is dropped from the saved state on the
+next start.
 
 ## BETA same-port live updates
 
@@ -117,9 +145,9 @@ logs; ordinary BlueMap requests are unchanged.
 
 ## Privacy
 
-Complete inventories and online health/hunger values are included in the map's
-JSON asset so the browser can render them; they are not access-controlled
-separately from BlueMap. Do not deploy this add-on on a public map unless
+Complete inventories, held items, armor, and online health/hunger values are
+included in the map's JSON asset so the browser can render them; they are not
+access-controlled separately from BlueMap. Use `serverLocks` to withhold items. Do not deploy this add-on on a public map unless
 publishing this player data is intentional.
 
 The extracted vanilla, mod, and configured-pack client assets are also

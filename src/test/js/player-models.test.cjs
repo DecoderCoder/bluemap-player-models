@@ -34,13 +34,16 @@ const {
     playerAnimationPose,
     playerDataUrl,
     playerLiveUrl,
+    playerLocks,
     playerSettings,
     playerVitals,
     playerVitalsText,
     resolveTextureReference,
     sampledHorizontalSpeed,
     syncSlotNodes,
-    splitId
+    splitId,
+    stripLockedItems,
+    visibleEntities
 } = global.__BPM_TEST_API__;
 assert.deepEqual(boxRegions(16, 16, 8, 12, 4), [
     [28, 20, 4, 12],
@@ -123,6 +126,23 @@ assert.equal(minecraftSkinUrl("https://example.com/texture/abcdef"), null);
 assert.equal(normalizeInterval(5000), 5000);
 assert.equal(normalizeInterval(0), 1000);
 assert.equal(playerSettings({}).realTimePlayers, true);
+assert.equal(playerSettings({}).unloadedEntities, true);
+assert.equal(playerSettings(null, {unloadedEntities: false}).unloadedEntities, false);
+const payloadEntities = [
+    {uuid: "a", type: "minecraft:cow"},
+    {uuid: "b", type: "minecraft:boat", unloaded: true, lastSeen: 1},
+    {uuid: "c"},
+    null
+];
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: true}).map(data => data.uuid),
+    ["a", "b"]
+);
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: false}).map(data => data.uuid),
+    ["a"]
+);
+assert.deepEqual(visibleEntities(undefined, {unloadedEntities: true}), []);
 const configuredSettings = playerSettings(
     {labels: false},
     {labels: true, realTimePlayers: false, playerRefreshMs: 5000}
@@ -134,6 +154,28 @@ assert.deepEqual(
         playerRefreshMs: configuredSettings.playerRefreshMs
     },
     {labels: false, realTimePlayers: false, playerRefreshMs: 5000}
+);
+assert.deepEqual(playerLocks(undefined), {
+    publishInventories: true,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.deepEqual(playerLocks({publishInventories: false, publishArmor: "no"}), {
+    publishInventories: false,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.equal(playerSettings({armor: true}, {armor: true}, {publishArmor: false}).armor, false);
+assert.equal(playerSettings({armor: true}, {}, {}).armor, true);
+const itemPlayer = {uuid: "u", inventory: [1], mainHand: {id: "a"}, offHand: {id: "b"}, armor: [1]};
+assert.equal(stripLockedItems(itemPlayer, playerLocks({})), itemPlayer);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishInventories: false, publishArmor: false})),
+    {uuid: "u", mainHand: {id: "a"}, offHand: {id: "b"}}
+);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishHeldItems: false})),
+    {uuid: "u", inventory: [1], armor: [1]}
 );
 assert.equal(interpolationSpeed(10, 1000), 0.01);
 assert.equal(interpolationSpeed(2, 1000), 0.002);
@@ -287,7 +329,27 @@ assert.deepEqual(entityModelKeys("minecraft:pig"), ["minecraft:pig"]);
 assert.deepEqual(entityModelKeys("minecraft:pufferfish"), [
     "minecraft:pufferfish_big"
 ]);
-assert.deepEqual(entityModelKeys("minecraft:boat"), ["minecraft:boat"]);
+assert.deepEqual(entityModelKeys("minecraft:boat"), ["minecraft:boat/oak"]);
+assert.deepEqual(entityModelKeys("minecraft:boat", "spruce"), [
+    "minecraft:boat/spruce",
+    "minecraft:boat/oak"
+]);
+assert.deepEqual(entityModelKeys("minecraft:chest_boat", "bamboo"), [
+    "minecraft:chest_boat/bamboo",
+    "minecraft:chest_boat/oak"
+]);
+assert.deepEqual(entityModelKeys("minecraft:boat", "../oak"), ["minecraft:boat/oak"]);
+assert.deepEqual(entityModelKeys("minecraft:hopper_minecart"), ["minecraft:hopper_minecart"]);
+assert.deepEqual(entityModelKeys("minecraft:pig", "spruce"), ["minecraft:pig"]);
+assert.deepEqual(
+    entityTextureKeys("minecraft:chest_boat", "cherry"),
+    ["minecraft:entity/chest_boat/cherry", "minecraft:entity/chest_boat/oak"]
+);
+assert.deepEqual(entityTextureKeys("minecraft:boat"), ["minecraft:entity/boat/oak"]);
+assert.deepEqual(
+    entityTextureKeys("minecraft:hopper_minecart"),
+    ["minecraft:entity/minecart"]
+);
 assert.deepEqual(entityModelKeys("example:unknown_beast"), ["example:unknown_beast"]);
 assert.deepEqual(
     entityTextureKeys("minecraft:creeper"),
@@ -430,7 +492,11 @@ for (const id of [
     "minecraft:bee",
     "minecraft:chicken",
     "minecraft:cow",
-    "minecraft:pig"
+    "minecraft:pig",
+    "minecraft:boat/oak",
+    "minecraft:chest_boat/bamboo",
+    "minecraft:minecart",
+    "minecraft:hopper_minecart"
 ]) {
     const model = entityModels.models[id];
     assert.ok(model, `Missing generated ${id} model`);
@@ -444,10 +510,20 @@ assert.notDeepEqual(
     entityModels.models["minecraft:pig"].positions,
     entityModels.models["minecraft:cow"].positions
 );
-assert.equal(entityModels.models["minecraft:boat/oak"], undefined);
+assert.equal(entityModels.models["minecraft:boat"], undefined);
 assert.equal(entityModels.models["minecraft:ender_dragon"], undefined);
-assert.equal(entityModels.models["minecraft:minecart"], undefined);
 assert.equal(entityModels.models["minecraft:slime"], undefined);
+const axisRange = (positions, axis) => {
+    const values = positions.filter((_, index) => index % 3 === axis);
+    return [Math.min(...values), Math.max(...values)];
+};
+const [minecartBottom, minecartTop] = axisRange(
+    entityModels.models["minecraft:minecart"].positions, 1
+);
+assert.ok(minecartBottom > 0 && minecartBottom < 0.1);
+assert.ok(minecartTop > 0.6 && minecartTop < 0.75);
+const [boatBottom, boatTop] = axisRange(entityModels.models["minecraft:boat/oak"].positions, 1);
+assert.ok(boatBottom > -0.2 && boatTop < 1);
 const ghastPositions = entityModels.models["minecraft:ghast"].positions;
 assert.ok(Math.max(...ghastPositions) - Math.min(...ghastPositions) > 4);
 
