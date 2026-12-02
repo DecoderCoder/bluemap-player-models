@@ -29,6 +29,9 @@ Loaded entities rendered alongside players:
 - Historical offline players imported from Minecraft's existing `playerdata`
 - Up to 128 loaded non-player entities per mapped world, with extracted vanilla
   textures and exact baked 1.20.1 model-layer geometry
+- Entities at their last known positions in unloaded chunks, persisted
+  across restarts: non-despawning mobs (named, tamed, animals, villagers,
+  golems), boats, minecarts, armor stands, and item frames or paintings
 - BlueMap-styled, responsive settings and inventory side panels
 - Stable inventory slots that do not blink when live data refreshes
 - Independent 1-30 second player and entity display-update intervals
@@ -46,13 +49,18 @@ deterministic frame from animated item textures.
 Minecraft entity geometry is Java code rather than resource-pack model JSON. The
 build therefore bakes Forge's mapped Minecraft 1.20.1 model layers into a compact
 browser asset. Vanilla entities with a matching layer use its exact cuboids,
-rotations, inflation, omitted faces, and UV layout; unsupported and modded
-entities retain the deterministic family fallback. State-only renderer layers,
-`builtin/entity`, Forge custom model loaders, live compass/clock properties, and
-other client-only renderers use deterministic fallbacks because a dedicated
-server cannot run Minecraft's client renderer. Mod armor using the normal
-`ArmorMaterial` texture convention is resolved exactly; armor supplied only
-through a client-side custom renderer cannot be.
+rotations, inflation, omitted faces, and UV layout, posed with their vanilla
+renderer's offsets and rotations: mobs, armor stands, every boat, chest boat,
+and raft wood type (picked from the boat's published variant), all minecart
+variants (without the block inside), leash knots, wither skulls, and shulker
+bullets. Slimes and magma cubes (size-dependent), the ender dragon, end
+crystals, evoker fangs, tridents, and llama spit (animation- or pitch-driven
+renderers) keep the fallback, as do unsupported and modded entities.
+State-only renderer layers, `builtin/entity`, Forge custom model loaders, live
+compass/clock properties, and other client-only renderers use deterministic
+fallbacks because a dedicated server cannot run Minecraft's client renderer.
+Mod armor using the normal `ArmorMaterial` texture convention is resolved
+exactly; armor supplied only through a client-side custom renderer cannot be.
 
 ## Requirements
 
@@ -63,6 +71,10 @@ through a client-side custom renderer cannot be.
 
 Use `bluemap-5.12-mc1.20-6-forge.jar`; the unqualified
 `bluemap-5.12-forge.jar` targets newer Minecraft versions.
+
+Newer BlueMap builds for Minecraft 1.20.1 load as well. BlueMap 5.13 changed
+its built-in webserver, so the BETA same-port live updates do not register
+there and player movement uses fast polling of a small movement feed.
 
 ## Install
 
@@ -89,9 +101,75 @@ Forge creates `config/bluemap_player_models-common.toml` on first start. Its
 intervals. For example, set `playerVitals = true` to show the heart and food
 trackers by default, or set any feature to `false` to default it off.
 
+The `movement` section is server-side. `movementRefreshMs` (default 250, 100
+to 999) sets how often the small `players-live.json` movement feed is written;
+0 or 1000 turns the feed off and the browser then polls `players.json` only.
+Restart the server after changing it.
+
+The `entities` section is server-side. `unloadedEntityLimit` (default 256,
+0 disables) caps remembered entities in unloaded chunks per world; the least
+recently seen are dropped first. They are saved with logout snapshots and
+dropped once their chunk loads without them.
+
+Also in `entities`, applied before the 128-per-world live cap and to remembered
+entities:
+
+- `excludedTypes` (default empty): entity ids never published, exact or as a
+  namespace wildcard, e.g. `["adpother:purified_air", "somemod:*"]`.
+- `requireModel` (default `false`): publish only types drawn with a bundled
+  model (after aliases); everything else, such as items and modded mobs, is
+  hidden instead of shown as a box.
+- `modelAliases` (default empty): `"type=model"` or `"type=model;texture"`
+  strings that draw a modded type with a bundled model. The texture is the
+  explicit one if given, else the type's own `entity/<path>/<path>`, else the
+  model's. Malformed entries are skipped with a warning. Examples:
+  `"vinery:mule=minecraft:mule"`,
+  `"biomesoplenty:boat=minecraft:boat;biomesoplenty:entity/boat/fir"`.
+
 These are defaults, not locks: settings already saved in a visitor's browser
 take precedence. Clear that site's browser storage to apply new defaults to an
 existing visitor, and restart the server after changing the file.
+
+The `serverLocks` section holds `publishInventories`, `publishHeldItems`, and
+`publishArmor` (all `true` by default). Setting one to `false` keeps that data
+out of everything the add-on publishes, including logout and imported
+`playerdata` snapshots, and removes the matching UI: armor layers and their
+toggle, held-item icons, and the inventory panel. With inventories off but held
+items or armor on, the player popup offers an "Equipment" panel without the
+inventory grid; with all three off there is no panel. Locks are enforced by the
+server and cannot be overridden in the browser. Data previously saved for
+offline players is not published and is dropped from the saved state on the
+next start.
+
+## GeckoLib models
+
+GeckoLib geometry files (`assets/<ns>/geo/**/*.geo.json`) from the same resource
+stack are published with the other client resources and listed under `geo` in
+the resource manifest. The browser bakes the first `minecraft:geometry` entry
+(format 1.12.0 layout: bone pivots, rotations, and parents; cube origin, size,
+pivot, rotation, inflate, mirror; box and per-face UV) into a static bind-pose
+mesh, following GeckoLib 4's 1.20.1 model factory and renderer. An entity uses
+the baked vanilla model if one exists, else a GeckoLib model, else the fallback
+box. A geo file that fails to load or parse falls back to the box.
+
+GeckoLib mods choose model and texture in code, so the add-on first tries
+`<ns>:geo/<path>.geo.json` and `<ns>:geo/entity/<path>.geo.json` for entity
+type `<ns>:<path>`, with the texture `<ns>:textures/entity/<path>.png` or the
+conventional entity texture. Other layouts need an entry in the `geckolib`
+section's `geoModels` list:
+
+```toml
+[geckolib]
+geoModels = ["examplemod:beast=examplemod:geo/mobs/beast.geo.json,examplemod:textures/mobs/beast.png"]
+```
+
+The texture part is optional; malformed entries are skipped with one warning.
+Configured entries override built-in mappings, which cover Untitled Duck Mod's
+`untitledduckmod:duck` and `untitledduckmod:goose` while that mod is loaded.
+
+Limits: no animations, no per-entity variants (one texture per entity type,
+e.g. the default mallard and goose, not females, breeds, or ducklings), no baby
+scaling, and no GeckoLib render layers or custom bone renderers.
 
 ## BETA same-port live updates
 
@@ -115,11 +193,27 @@ access control is added later, it must cover `/bluemap-player-models/live` too.
 Live traffic is excluded from BlueMap's activity log to avoid high-volume access
 logs; ordinary BlueMap requests are unchanged.
 
+### Fast polling fallback
+
+When BETA live updates are off or unavailable (BlueMap 5.13+), browsers poll
+`players-live.json` next to `players.json` at `movementRefreshMs`. It holds only
+online-player position, rotation, pose, and vitals, with a timestamp so stale
+responses are dropped. The server writes it per map, only while the players'
+movement data changed, and skips a write while the previous one is still
+running. Entities and inventories stay on the regular `players.json` refresh.
+The panel shows "Connected - fast polling" while it is active. Polling pauses in
+hidden tabs and backs off after errors. Expect about 4 small requests per second
+per viewer at the default (one per second on an idle map), roughly 250 bytes
+per online player each.
+
+A reverse proxy or CDN must not cache `players-live.json`; the browser sends
+`Cache-Control: no-store`, and the feed exposes the same coordinates as the map.
+
 ## Privacy
 
-Complete inventories and online health/hunger values are included in the map's
-JSON asset so the browser can render them; they are not access-controlled
-separately from BlueMap. Do not deploy this add-on on a public map unless
+Complete inventories, held items, armor, and online health/hunger values are
+included in the map's JSON asset so the browser can render them; they are not
+access-controlled separately from BlueMap. Use `serverLocks` to withhold items. Do not deploy this add-on on a public map unless
 publishing this player data is intentional.
 
 The extracted vanilla, mod, and configured-pack client assets are also
