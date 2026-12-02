@@ -17,6 +17,7 @@ const {
     boxRegions,
     defaultFaceUv,
     entityFamily,
+    entityModelAliases,
     entityModelKeys,
     entityTextureKeys,
     firstAnimationFrame,
@@ -34,13 +35,16 @@ const {
     playerAnimationPose,
     playerDataUrl,
     playerLiveUrl,
+    playerLocks,
     playerSettings,
     playerVitals,
     playerVitalsText,
     resolveTextureReference,
     sampledHorizontalSpeed,
     syncSlotNodes,
-    splitId
+    splitId,
+    stripLockedItems,
+    visibleEntities
 } = global.__BPM_TEST_API__;
 assert.deepEqual(boxRegions(16, 16, 8, 12, 4), [
     [28, 20, 4, 12],
@@ -123,6 +127,23 @@ assert.equal(minecraftSkinUrl("https://example.com/texture/abcdef"), null);
 assert.equal(normalizeInterval(5000), 5000);
 assert.equal(normalizeInterval(0), 1000);
 assert.equal(playerSettings({}).realTimePlayers, true);
+assert.equal(playerSettings({}).unloadedEntities, true);
+assert.equal(playerSettings(null, {unloadedEntities: false}).unloadedEntities, false);
+const payloadEntities = [
+    {uuid: "a", type: "minecraft:cow"},
+    {uuid: "b", type: "minecraft:boat", unloaded: true, lastSeen: 1},
+    {uuid: "c"},
+    null
+];
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: true}).map(data => data.uuid),
+    ["a", "b"]
+);
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: false}).map(data => data.uuid),
+    ["a"]
+);
+assert.deepEqual(visibleEntities(undefined, {unloadedEntities: true}), []);
 const configuredSettings = playerSettings(
     {labels: false},
     {labels: true, realTimePlayers: false, playerRefreshMs: 5000}
@@ -134,6 +155,28 @@ assert.deepEqual(
         playerRefreshMs: configuredSettings.playerRefreshMs
     },
     {labels: false, realTimePlayers: false, playerRefreshMs: 5000}
+);
+assert.deepEqual(playerLocks(undefined), {
+    publishInventories: true,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.deepEqual(playerLocks({publishInventories: false, publishArmor: "no"}), {
+    publishInventories: false,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.equal(playerSettings({armor: true}, {armor: true}, {publishArmor: false}).armor, false);
+assert.equal(playerSettings({armor: true}, {}, {}).armor, true);
+const itemPlayer = {uuid: "u", inventory: [1], mainHand: {id: "a"}, offHand: {id: "b"}, armor: [1]};
+assert.equal(stripLockedItems(itemPlayer, playerLocks({})), itemPlayer);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishInventories: false, publishArmor: false})),
+    {uuid: "u", mainHand: {id: "a"}, offHand: {id: "b"}}
+);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishHeldItems: false})),
+    {uuid: "u", inventory: [1], armor: [1]}
 );
 assert.equal(interpolationSpeed(10, 1000), 0.01);
 assert.equal(interpolationSpeed(2, 1000), 0.002);
@@ -301,6 +344,33 @@ assert.deepEqual(
     entityTextureKeys("example:unknown_beast"),
     ["example:entity/unknown_beast/unknown_beast"]
 );
+const aliases = entityModelAliases({
+    "vinery:mule": {model: "minecraft:mule"},
+    "biomesoplenty:boat": {model: "minecraft:boat", texture: "biomesoplenty:entity/boat/fir"},
+    "example:fish": {model: "minecraft:pufferfish", texture: "../bad"},
+    "example:bad": {model: "not an id"},
+    "Bad Type": {model: "minecraft:cow"}
+});
+assert.deepEqual([...aliases.keys()], ["vinery:mule", "biomesoplenty:boat", "example:fish"]);
+assert.equal(entityModelAliases(null).size, 0);
+assert.equal(entityModelAliases(["vinery:mule=minecraft:mule"]).size, 0);
+assert.deepEqual(entityModelKeys("vinery:mule", aliases), ["minecraft:mule"]);
+assert.deepEqual(entityModelKeys("example:fish", aliases), ["minecraft:pufferfish_big"]);
+assert.deepEqual(entityModelKeys("minecraft:cow", aliases), ["minecraft:cow"]);
+assert.deepEqual(entityTextureKeys("vinery:mule", aliases), [
+    "vinery:entity/mule/mule",
+    "minecraft:entity/horse/mule"
+]);
+assert.deepEqual(entityTextureKeys("biomesoplenty:boat", aliases), [
+    "biomesoplenty:entity/boat/fir",
+    "biomesoplenty:entity/boat/boat",
+    "minecraft:entity/boat/oak"
+]);
+assert.deepEqual(entityTextureKeys("example:fish", aliases), [
+    "example:entity/fish/fish",
+    "minecraft:entity/fish/pufferfish"
+]);
+assert.deepEqual(entityTextureKeys("minecraft:cow", aliases), ["minecraft:entity/cow/cow"]);
 assert.equal(normalizeResourceId("item/diamond_sword"), "minecraft:item/diamond_sword");
 assert.equal(normalizeResourceId("example:item/hammer"), "example:item/hammer");
 assert.equal(normalizeResourceId("../secret"), null);

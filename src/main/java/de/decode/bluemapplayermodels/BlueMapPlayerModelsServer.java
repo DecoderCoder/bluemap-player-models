@@ -2,8 +2,10 @@ package de.decode.bluemapplayermodels;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import com.mojang.authlib.properties.Property;
 import com.mojang.logging.LogUtils;
 import de.bluecolored.bluemap.api.AssetStorage;
@@ -27,9 +29,15 @@ import net.minecraft.server.packs.PathPackResources;
 import net.minecraft.server.packs.metadata.pack.PackMetadataSection;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.decoration.HangingEntity;
+import net.minecraft.world.entity.vehicle.AbstractMinecart;
+import net.minecraft.world.entity.vehicle.Boat;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ArmorItem;
 import net.minecraft.world.item.CrossbowItem;
@@ -39,6 +47,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.alchemy.PotionUtils;
 import net.minecraft.world.item.armortrim.ArmorTrim;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.common.MinecraftForge;
@@ -82,6 +91,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -115,18 +125,21 @@ final class BlueMapPlayerModelsServer {
     private static final int MAX_PROFILE_BYTES = 64_000;
     private static final int ENTITY_LIMIT = 128;
     private static final int LIVE_UPDATE_TICKS = 2;
+    private static final long ENTITY_STATE_SAVE_MS = 60_000;
     private static final long SKIN_RETRY_DELAY_MS = 60_000;
     private static final long SKIN_REFRESH_MS = 24 * 60 * 60 * 1_000L;
     private static final Pattern DATA_PATH = Pattern.compile(
         "^\\s*data\\s*:\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s#]+))\\s*(?:#.*)?$"
     );
     private static final Pattern PLAYER_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
+    private static final Set<String> BAKED_ENTITY_MODELS = bakedEntityModelKeys();
     private static final Pattern PROFILE_UUID = Pattern.compile(
         "([0-9a-fA-F]{8})([0-9a-fA-F]{4})([0-9a-fA-F]{4})"
             + "([0-9a-fA-F]{4})([0-9a-fA-F]{12})"
     );
 
     private final Map<UUID, PlayerData> players = new ConcurrentHashMap<>();
+    private final EntityCache<EntityData> entityCache = new EntityCache<>();
     private final AtomicBoolean publishing = new AtomicBoolean();
     private final Set<UUID> requestedSkins = ConcurrentHashMap.newKeySet();
     private final Set<String> publishedSkins = ConcurrentHashMap.newKeySet();
@@ -137,14 +150,19 @@ final class BlueMapPlayerModelsServer {
     private final ExecutorService skinExecutor = daemonExecutor("bluemap-player-models-skin", 2);
     private final ExecutorService publicationExecutor = daemonExecutor("bluemap-player-models-publish", 1);
 
+    private static volatile EntityTypeRules entityTypeRules;
+
     private volatile BlueMapAPI blueMap;
     private volatile long apiGeneration;
     private volatile Map<String, List<EntityData>> entitiesByWorld = Map.of();
+    private volatile List<StoredEntity> storedEntities = List.of();
     private volatile Path skinRoot;
     private MinecraftServer server;
     private volatile PlayerLiveUpdates playerLiveUpdates;
     private Path stateFile;
     private int ticks;
+    private boolean entityStateChanged;
+    private long entityStateSavedAt;
 
     BlueMapPlayerModelsServer() {
         MinecraftForge.EVENT_BUS.register(this);
@@ -263,7 +281,10 @@ final class BlueMapPlayerModelsServer {
             source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
         String script = "window.__blueMapPlayerModelsDefaults = "
-            + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n" + source;
+            + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n"
+            + "window.__blueMapPlayerModelsLocks = "
+            + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n"
+            + entityAliasScript() + source;
         byte[] content = script.getBytes(StandardCharsets.UTF_8);
         String hash = HexFormat.of().formatHex(sha256().digest(content), 0, 8);
         String fileName = "player-models-" + WEB_ASSET_VERSION + "-" + hash + ".js";
@@ -460,23 +481,42 @@ final class BlueMapPlayerModelsServer {
         data.lastSeen = Files.getLastModifiedTime(file).toMillis();
         data.selectedSlot = Math.max(0, Math.min(8, tag.getInt("SelectedItemSlot")));
 
-        data.inventory = new ArrayList<>(Collections.nCopies(36, null));
+        boolean inventories = BlueMapPlayerModelsConfig.publishInventories();
+        boolean heldItems = BlueMapPlayerModelsConfig.publishHeldItems();
+        boolean armorItems = BlueMapPlayerModelsConfig.publishArmor();
+        List<ItemData> inventory = new ArrayList<>(Collections.nCopies(36, null));
         ItemData[] armor = new ItemData[4];
         var storedInventory = tag.getList("Inventory", Tag.TAG_COMPOUND);
         for (int index = 0; index < storedInventory.size(); index++) {
             CompoundTag stored = storedInventory.getCompound(index);
             int slot = stored.getByte("Slot") & 255;
+            boolean mainHandSlot = slot == data.selectedSlot;
+            boolean wanted = slot < inventory.size()
+                ? inventories || (heldItems && mainHandSlot)
+                : slot >= 100 && slot < 104
+                    ? armorItems
+                    : slot == 150 && heldItems;
+            if (!wanted) {
+                continue;
+            }
             ItemData value = storedItem(stored);
-            if (slot < data.inventory.size()) {
-                data.inventory.set(slot, value);
+            if (slot < inventory.size()) {
+                inventory.set(slot, value);
             } else if (slot >= 100 && slot < 104) {
                 armor[3 - (slot - 100)] = value;
             } else if (slot == 150) {
                 data.offHand = value;
             }
         }
-        data.armor = Arrays.asList(armor);
-        data.mainHand = data.inventory.get(data.selectedSlot);
+        if (armorItems) {
+            data.armor = Arrays.asList(armor);
+        }
+        if (heldItems) {
+            data.mainHand = inventory.get(data.selectedSlot);
+        }
+        if (inventories) {
+            data.inventory = inventory;
+        }
         return data;
     }
 
@@ -496,6 +536,10 @@ final class BlueMapPlayerModelsServer {
             return;
         }
 
+        int unloadedLimit = BlueMapPlayerModelsConfig.unloadedEntityLimit();
+        long now = System.currentTimeMillis();
+        EntityTypeRules rules = entityTypeRules();
+        entityCache.removeIf(data -> !rules.publishes(data.type));
         Set<String> mappedWorlds = api.getMaps().stream()
             .map(map -> map.getWorld().getId())
             .collect(java.util.stream.Collectors.toSet());
@@ -509,22 +553,184 @@ final class BlueMapPlayerModelsServer {
             }
 
             List<EntityData> entities = new ArrayList<>();
+            Set<UUID> cached = new HashSet<>();
             for (Entity entity : level.getAllEntities()) {
-                if (entities.size() >= ENTITY_LIMIT) {
+                boolean full = entities.size() >= ENTITY_LIMIT;
+                if (full && unloadedLimit == 0) {
                     break;
                 }
                 if (entity instanceof ServerPlayer || entity.isRemoved() || !entity.isAlive()) {
                     continue;
                 }
+                var type = ForgeRegistries.ENTITY_TYPES.getKey(entity.getType());
+                if (type == null || !rules.publishes(type.toString())) {
+                    continue;
+                }
+                boolean cacheable = unloadedLimit > 0 && persistsWhileUnloaded(entity);
+                if (full && !cacheable) {
+                    continue;
+                }
 
                 EntityData data = entity(entity);
-                if (data != null) {
+                if (data == null) {
+                    continue;
+                }
+                if (!full) {
                     entities.add(data);
                 }
+                if (cacheable) {
+                    cached.add(entity.getUUID());
+                    entityCache.seen(
+                        worldId,
+                        entity.getUUID(),
+                        data,
+                        entity.chunkPosition().toLong(),
+                        now
+                    );
+                }
+            }
+            if (unloadedLimit > 0) {
+                entityCache.unloaded(
+                    worldId,
+                    cached,
+                    chunk -> entitiesLoaded(level, chunk),
+                    unloadedLimit
+                ).forEach(entry -> entities.add(unloadedEntity(entry.data(), entry.lastSeen())));
             }
             snapshot.put(worldId, List.copyOf(entities));
         }
         entitiesByWorld = Map.copyOf(snapshot);
+        storeEntityState(unloadedLimit, now);
+    }
+
+    /** Current entity type rules, rebuilt when the {@code entities} config section changes. */
+    private static EntityTypeRules entityTypeRules() {
+        List<? extends String> excluded = BlueMapPlayerModelsConfig.excludedEntityTypes();
+        boolean requireModel = BlueMapPlayerModelsConfig.requireEntityModel();
+        List<? extends String> aliases = BlueMapPlayerModelsConfig.entityModelAliases();
+        EntityTypeRules rules = entityTypeRules;
+        if (rules == null || !rules.sameSource(excluded, requireModel, aliases)) {
+            rules = EntityTypeRules.of(
+                excluded,
+                requireModel,
+                aliases,
+                BlueMapPlayerModelsServer::hasEntityModel,
+                LOGGER::warn
+            );
+            entityTypeRules = rules;
+        }
+        return rules;
+    }
+
+    /** Whether the browser can draw this resolved model key with a real model. */
+    private static boolean hasEntityModel(String modelKey) {
+        return BAKED_ENTITY_MODELS.contains(modelKey);
+    }
+
+    private static Set<String> bakedEntityModelKeys() {
+        try (InputStream input =
+                 BlueMapPlayerModelsServer.class.getResourceAsStream("/web/entity-models.json")) {
+            if (input == null) {
+                throw new IOException("Missing bundled resource /web/entity-models.json");
+            }
+            Set<String> keys = new HashSet<>();
+            try (JsonReader reader = new JsonReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                reader.beginObject();
+                while (reader.hasNext()) {
+                    if (!reader.nextName().equals("models")) {
+                        reader.skipValue();
+                        continue;
+                    }
+                    reader.beginObject();
+                    while (reader.hasNext()) {
+                        keys.add(reader.nextName());
+                        reader.skipValue();
+                    }
+                    reader.endObject();
+                }
+            }
+            return Set.copyOf(keys);
+        } catch (IOException | RuntimeException exception) {
+            LOGGER.error("Failed to read bundled entity model keys", exception);
+            return Set.of();
+        }
+    }
+
+    private static String entityAliasScript() {
+        EntityTypeRules rules = entityTypeRules();
+        return rules.hasAliases()
+            ? "window.__blueMapPlayerModelsAliases = " + GSON.toJson(rules.browserAliases()) + ";\n"
+            : "";
+    }
+
+    /**
+     * Whether an entity is saved with its chunk and not despawned by distance, mirroring the
+     * conditions under which {@link Mob#checkDespawn()} discards a mob.
+     */
+    private static boolean persistsWhileUnloaded(Entity entity) {
+        if (!entity.getType().canSerialize()) {
+            return false;
+        }
+        if (entity instanceof Mob mob) {
+            return mob.isPersistenceRequired()
+                || mob.requiresCustomPersistence()
+                || !mob.removeWhenFarAway(Double.MAX_VALUE);
+        }
+        return entity instanceof AbstractMinecart
+            || entity instanceof Boat
+            || entity instanceof ArmorStand
+            || entity instanceof HangingEntity;
+    }
+
+    /** Whether the chunk is loaded and its entities are in the level, without loading anything. */
+    private static boolean entitiesLoaded(ServerLevel level, long chunk) {
+        return level.getChunkSource()
+                .getChunkNow(ChunkPos.getX(chunk), ChunkPos.getZ(chunk)) != null
+            && level.areEntitiesLoaded(chunk);
+    }
+
+    private static long entityChunk(EntityData data) {
+        return ChunkPos.asLong(Mth.floor(data.x) >> 4, Mth.floor(data.z) >> 4);
+    }
+
+    private static EntityData unloadedEntity(EntityData source, long lastSeen) {
+        EntityData data = new EntityData();
+        data.uuid = source.uuid;
+        data.type = source.type;
+        data.name = source.name;
+        data.customName = source.customName;
+        data.x = source.x;
+        data.y = source.y;
+        data.z = source.z;
+        data.yaw = source.yaw;
+        data.pitch = source.pitch;
+        data.width = source.width;
+        data.height = source.height;
+        data.unloaded = true;
+        data.lastSeen = lastSeen;
+        return data;
+    }
+
+    private void storeEntityState(int unloadedLimit, long now) {
+        if (unloadedLimit == 0) {
+            if (!storedEntities.isEmpty()) {
+                entityCache.clear();
+                storedEntities = List.of();
+            }
+            return;
+        }
+
+        List<StoredEntity> stored = new ArrayList<>();
+        entityCache.forEach((worldId, entry) ->
+            stored.add(new StoredEntity(worldId, entry.lastSeen(), entry.data()))
+        );
+        storedEntities = Collections.unmodifiableList(stored);
+        entityStateChanged |= entityCache.takeChanged();
+        if (entityStateChanged && now - entityStateSavedAt >= ENTITY_STATE_SAVE_MS) {
+            entityStateChanged = false;
+            entityStateSavedAt = now;
+            saveState();
+        }
     }
 
     private static EntityData entity(Entity entity) {
@@ -586,22 +792,28 @@ final class BlueMapPlayerModelsServer {
             && player.getUsedItemHand() == InteractionHand.MAIN_HAND;
         boolean usingOffHand = player.isUsingItem()
             && player.getUsedItemHand() == InteractionHand.OFF_HAND;
-        data.mainHand = item(player.getMainHandItem(), player, usingMainHand, true);
-        data.offHand = item(player.getOffhandItem(), player, usingOffHand, true);
-        data.armor = Arrays.asList(
-            item(player.getItemBySlot(EquipmentSlot.HEAD), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.CHEST), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.LEGS), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.FEET), player, false, false)
-        );
-        data.inventory = new ArrayList<>(player.getInventory().items.size());
-        for (int index = 0; index < player.getInventory().items.size(); index++) {
-            data.inventory.add(item(
-                player.getInventory().items.get(index),
-                player,
-                usingMainHand && index == data.selectedSlot,
-                index == data.selectedSlot
-            ));
+        if (BlueMapPlayerModelsConfig.publishHeldItems()) {
+            data.mainHand = item(player.getMainHandItem(), player, usingMainHand, true);
+            data.offHand = item(player.getOffhandItem(), player, usingOffHand, true);
+        }
+        if (BlueMapPlayerModelsConfig.publishArmor()) {
+            data.armor = Arrays.asList(
+                item(player.getItemBySlot(EquipmentSlot.HEAD), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.CHEST), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.LEGS), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.FEET), player, false, false)
+            );
+        }
+        if (BlueMapPlayerModelsConfig.publishInventories()) {
+            data.inventory = new ArrayList<>(player.getInventory().items.size());
+            for (int index = 0; index < player.getInventory().items.size(); index++) {
+                data.inventory.add(item(
+                    player.getInventory().items.get(index),
+                    player,
+                    usingMainHand && index == data.selectedSlot,
+                    index == data.selectedSlot
+                ));
+            }
         }
         players.put(player.getUUID(), data);
         cacheSkin(player.getUUID(), data.profileName, skin.uri());
@@ -1600,13 +1812,19 @@ final class BlueMapPlayerModelsServer {
     private void loadState() {
         players.clear();
         skinAssets.clear();
+        entityCache.clear();
+        storedEntities = List.of();
         if (stateFile == null || !Files.isRegularFile(stateFile)) {
             return;
         }
 
         try {
             State state = GSON.fromJson(Files.readString(stateFile), State.class);
-            if (state == null || state.players == null) {
+            if (state == null) {
+                return;
+            }
+            loadEntities(state.entities);
+            if (state.players == null) {
                 return;
             }
             for (PlayerData player : state.players) {
@@ -1622,6 +1840,7 @@ final class BlueMapPlayerModelsServer {
                 player.health = null;
                 player.maxHealth = null;
                 player.foodLevel = null;
+                applyItemLocks(player);
                 String skinPrefix = SKIN_ASSET_ROOT + "/" + uuid + "-";
                 if (player.skin != null
                     && player.skin.startsWith(skinPrefix)
@@ -1645,6 +1864,60 @@ final class BlueMapPlayerModelsServer {
         }
     }
 
+    /** Drops item data whose publication is disabled in the server config. */
+    private static void applyItemLocks(PlayerData player) {
+        if (!BlueMapPlayerModelsConfig.publishInventories()) {
+            player.inventory = null;
+        }
+        if (!BlueMapPlayerModelsConfig.publishHeldItems()) {
+            player.mainHand = null;
+            player.offHand = null;
+        }
+        if (!BlueMapPlayerModelsConfig.publishArmor()) {
+            player.armor = null;
+        }
+    }
+
+    private void loadEntities(JsonElement stored) {
+        if (stored == null
+            || !stored.isJsonArray()
+            || BlueMapPlayerModelsConfig.unloadedEntityLimit() == 0) {
+            return;
+        }
+
+        List<StoredEntity> restored = new ArrayList<>();
+        for (JsonElement element : stored.getAsJsonArray()) {
+            try {
+                StoredEntity entry = GSON.fromJson(element, StoredEntity.class);
+                EntityData data = entry == null ? null : entry.entity();
+                if (data == null
+                    || entry.worldId() == null
+                    || data.uuid == null
+                    || data.type == null
+                    || !Double.isFinite(data.x)
+                    || !Double.isFinite(data.y)
+                    || !Double.isFinite(data.z)) {
+                    continue;
+                }
+                UUID uuid = UUID.fromString(data.uuid);
+                data.uuid = uuid.toString();
+                data.unloaded = null;
+                data.lastSeen = null;
+                entityCache.restore(
+                    entry.worldId(),
+                    uuid,
+                    data,
+                    entityChunk(data),
+                    entry.lastSeen()
+                );
+                restored.add(new StoredEntity(entry.worldId(), entry.lastSeen(), data));
+            } catch (RuntimeException exception) {
+                LOGGER.debug("Skipping malformed entity in {}", stateFile, exception);
+            }
+        }
+        storedEntities = Collections.unmodifiableList(restored);
+    }
+
     private void saveState() {
         if (stateFile == null) {
             return;
@@ -1653,7 +1926,11 @@ final class BlueMapPlayerModelsServer {
         try {
             Files.createDirectories(stateFile.getParent());
             Path temporary = stateFile.resolveSibling(stateFile.getFileName() + ".tmp");
-            Files.writeString(temporary, GSON.toJson(new State(new ArrayList<>(players.values()))));
+            List<StoredEntity> entities = storedEntities;
+            Files.writeString(temporary, GSON.toJson(new State(
+                new ArrayList<>(players.values()),
+                entities.isEmpty() ? null : GSON.toJsonTree(entities)
+            )));
             replaceAtomically(temporary, stateFile);
         } catch (IOException exception) {
             LOGGER.error("Failed to save {}", stateFile, exception);
@@ -1703,7 +1980,9 @@ final class BlueMapPlayerModelsServer {
         int foodLevel
     ) {}
 
-    private record State(List<PlayerData> players) {}
+    private record State(List<PlayerData> players, JsonElement entities) {}
+
+    private record StoredEntity(String worldId, long lastSeen, EntityData entity) {}
 
     private record ResourceManifest(
         int format,
@@ -1780,5 +2059,7 @@ final class BlueMapPlayerModelsServer {
         float pitch;
         float width;
         float height;
+        Boolean unloaded;
+        Long lastSeen;
     }
 }

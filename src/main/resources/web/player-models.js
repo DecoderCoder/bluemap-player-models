@@ -56,7 +56,32 @@
         return REFRESH_INTERVALS.includes(interval) ? interval : 1000;
     };
 
-    const playerSettings = (stored, defaults) => {
+    const playerLocks = source => {
+        const configured = source && typeof source === "object" && !Array.isArray(source)
+            ? source
+            : {};
+        return {
+            publishInventories: configured.publishInventories !== false,
+            publishHeldItems: configured.publishHeldItems !== false,
+            publishArmor: configured.publishArmor !== false
+        };
+    };
+
+    const stripLockedItems = (data, locks) => {
+        if (locks.publishInventories && locks.publishHeldItems && locks.publishArmor) {
+            return data;
+        }
+        const stripped = {...data};
+        if (!locks.publishInventories) delete stripped.inventory;
+        if (!locks.publishHeldItems) {
+            delete stripped.mainHand;
+            delete stripped.offHand;
+        }
+        if (!locks.publishArmor) delete stripped.armor;
+        return stripped;
+    };
+
+    const playerSettings = (stored, defaults, locks) => {
         const source = stored && typeof stored === "object" && !Array.isArray(stored)
             ? stored
             : {};
@@ -69,6 +94,7 @@
             armor: true,
             offlinePlayers: true,
             entities: true,
+            unloadedEntities: true,
             labels: true,
             playerVitals: false,
             realTimePlayers: true,
@@ -79,8 +105,12 @@
         };
         settings.playerRefreshMs = normalizeInterval(settings.playerRefreshMs);
         settings.entityRefreshMs = normalizeInterval(settings.entityRefreshMs);
+        if (!playerLocks(locks).publishArmor) settings.armor = false;
         return settings;
     };
+
+    const visibleEntities = (list, settings) => (Array.isArray(list) ? list : [])
+        .filter(data => data?.uuid && data?.type && (!data.unloaded || settings.unloadedEntities));
 
     const interpolationSpeed = (distance, interval) =>
         Math.max(0, distance) / Math.max(1, interval);
@@ -382,8 +412,24 @@
         tropical_fish: "tropical_fish_large"
     };
 
-    const entityModelKeys = type => {
-        const id = splitId(type);
+    /** Validated configured aliases: type id to {model, texture}. */
+    const entityModelAliases = source => {
+        const aliases = new Map();
+        if (!source || typeof source !== "object" || Array.isArray(source)) return aliases;
+        for (const [type, entry] of Object.entries(source)) {
+            if (!splitId(type) || !splitId(entry?.model)) continue;
+            aliases.set(type, {
+                model: entry.model,
+                texture: splitId(entry.texture) ? entry.texture : null
+            });
+        }
+        return aliases;
+    };
+
+    const configuredEntityAliases = entityModelAliases(globalThis.__blueMapPlayerModelsAliases);
+
+    const entityModelKeys = (type, aliases = configuredEntityAliases) => {
+        const id = splitId(aliases.get(type)?.model || type);
         if (!id) return [];
         const path = id.namespace === "minecraft"
             ? ENTITY_MODEL_ALIASES[id.path] || id.path
@@ -486,13 +532,21 @@
         zombified_piglin: "entity/piglin/zombified_piglin"
     };
 
-    const entityTextureKeys = type => {
+    const ownEntityTextureKey = type => {
         const id = splitId(type);
-        if (!id) return [];
+        if (!id) return null;
         const known = id.namespace === "minecraft" && ENTITY_TEXTURES[id.path];
-        return [known
+        return known
             ? `minecraft:${known}`
-            : `${id.namespace}:entity/${id.path}/${id.path}`];
+            : `${id.namespace}:entity/${id.path}/${id.path}`;
+    };
+
+    const entityTextureKeys = (type, aliases = configuredEntityAliases) => {
+        const own = ownEntityTextureKey(type);
+        if (!own) return [];
+        const alias = aliases.get(type);
+        if (!alias) return [own];
+        return [...new Set([alias.texture, own, ownEntityTextureKey(alias.model)].filter(Boolean))];
     };
 
     if (globalThis.__BPM_TEST__) {
@@ -502,6 +556,7 @@
             boxRegions,
             defaultFaceUv,
             entityFamily,
+            entityModelAliases,
             entityModelKeys,
             entityTextureKeys,
             firstAnimationFrame,
@@ -518,14 +573,17 @@
             playerAnimationPose,
             playerDataUrl,
             playerLiveUrl,
+            playerLocks,
             playerSettings,
+            stripLockedItems,
             playerVitals,
             playerVitalsText,
             mergePlayerMotion,
             resolveTextureReference,
             sampledHorizontalSpeed,
             syncSlotNodes,
-            splitId
+            splitId,
+            visibleEntities
         };
         return;
     }
@@ -555,6 +613,10 @@
         const metadataCache = new Map();
         const itemIconCache = new Map();
         const entityGeometryCache = new Map();
+        const locks = playerLocks(window.__blueMapPlayerModelsLocks);
+        const hasEquipmentPanel = locks.publishInventories
+            || locks.publishHeldItems
+            || locks.publishArmor;
         const settings = loadSettings();
         const ui = createUi();
         const panel = ui.querySelector("#bpm-panel");
@@ -582,6 +644,7 @@
         app.mapViewer.markers.add(actorScene);
         document.getElementById("app").append(ui);
         buildSettings();
+        configureEquipmentPanel();
 
         settingsButton.addEventListener("click", () => {
             if (panel.classList.contains("bpm-open")) closePanel();
@@ -596,10 +659,11 @@
             try {
                 return playerSettings(
                     JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"),
-                    window.__blueMapPlayerModelsDefaults
+                    window.__blueMapPlayerModelsDefaults,
+                    locks
                 );
             } catch {
-                return playerSettings(null, window.__blueMapPlayerModelsDefaults);
+                return playerSettings(null, window.__blueMapPlayerModelsDefaults, locks);
             }
         }
 
@@ -622,6 +686,7 @@
                 ["armor", "Player armor", "Show equipped armor layers"],
                 ["offlinePlayers", "Offline players", "Keep logout positions in gray"],
                 ["entities", "Entities", "Show loaded non-player entities"],
+                ["unloadedEntities", "Unloaded entities", "Keep last known positions"],
                 ["labels", "Player labels", "Show skin, name, and held item"],
                 [
                     "playerVitals",
@@ -632,6 +697,7 @@
             ];
             const list = ui.querySelector("#bpm-settings-list");
             for (const [key, label, detail] of definitions) {
+                if (key === "armor" && !locks.publishArmor) continue;
                 const button = document.createElement("button");
                 button.type = "button";
                 button.className = "bpm-setting-row";
@@ -690,13 +756,31 @@
             });
         }
 
+        function configureEquipmentPanel() {
+            if (!hasEquipmentPanel) {
+                ui.querySelector("#bpm-inventory-view").remove();
+                return;
+            }
+            if (!locks.publishInventories) {
+                ui.querySelector("#bpm-inventory-grid").parentElement.hidden = true;
+            }
+            if (!locks.publishArmor && !locks.publishHeldItems) {
+                ui.querySelector("#bpm-equipment-grid").parentElement.hidden = true;
+            }
+        }
+
+        function inventoryTitle(player) {
+            return `${player.name}'s ${locks.publishInventories ? "inventory" : "equipment"}`;
+        }
+
         function openPanel(view, player = null) {
             app.mainMenu?.closeAll?.();
-            const inventory = view === "inventory" && player;
+            const inventory = view === "inventory" && player && hasEquipmentPanel;
             ui.querySelector("#bpm-settings-view").hidden = !!inventory;
-            ui.querySelector("#bpm-inventory-view").hidden = !inventory;
+            const inventoryView = ui.querySelector("#bpm-inventory-view");
+            if (inventoryView) inventoryView.hidden = !inventory;
             ui.querySelector("#bpm-panel-title").textContent = inventory
-                ? `${player.name}'s inventory`
+                ? inventoryTitle(player)
                 : "Player models";
             if (inventory) renderInventory(player);
             panel.inert = false;
@@ -2076,6 +2160,10 @@
             actor.target.set(data.x, data.y, data.z);
             actor.targetYaw = -Three.MathUtils.degToRad(data.yaw || 0);
             actor.root.visible = settings.entities;
+            if (data.unloaded) {
+                actor.root.position.copy(actor.target);
+                actor.root.rotation.y = actor.targetYaw;
+            }
         }
 
         function removeEntity(actor) {
@@ -2140,11 +2228,13 @@
                 ? "Online"
                 : `Offline - ${formatLastSeen(data.lastSeen)}`;
             const {shell, actions} = popupShell(data.name, subtitle, data);
-            actions.append(
-                popupButton("Inventory", () => {
+            if (hasEquipmentPanel) {
+                actions.append(popupButton(locks.publishInventories ? "Inventory" : "Equipment", () => {
                     app.popupMarker?.close();
                     openPanel("inventory", players.get(selectedPlayerId)?.data || data);
-                }),
+                }));
+            }
+            actions.append(
                 popupButton("Center", () => centerOn(actor.followMarker.position))
             );
             if (data.online) {
@@ -2161,7 +2251,10 @@
         function showEntityPopup(actor) {
             const data = actor.data;
             const label = data.customName || data.name || data.type;
-            const {shell, actions} = popupShell(label, data.type, data);
+            const subtitle = data.unloaded
+                ? `${data.type} - Unloaded - ${formatLastSeen(data.lastSeen)}`
+                : data.type;
+            const {shell, actions} = popupShell(label, subtitle, data);
             actions.append(popupButton("Center", () => centerOn(data)));
             openPopupAt(actor.root.position.clone().add(new Three.Vector3(0, data.height || 1, 0)), shell);
         }
@@ -2172,9 +2265,13 @@
                 : `Logout snapshot - ${formatLastSeen(data.lastSeen)}`;
             const equipment = ui.querySelector("#bpm-equipment-grid");
             syncSlotNodes(equipment, [
-                ["head", "Head", data.armor?.[0]], ["chest", "Chest", data.armor?.[1]],
-                ["legs", "Legs", data.armor?.[2]], ["feet", "Feet", data.armor?.[3]],
-                ["main", "Main hand", data.mainHand], ["off", "Off hand", data.offHand]
+                ...locks.publishArmor ? [
+                    ["head", "Head", data.armor?.[0]], ["chest", "Chest", data.armor?.[1]],
+                    ["legs", "Legs", data.armor?.[2]], ["feet", "Feet", data.armor?.[3]]
+                ] : [],
+                ...locks.publishHeldItems ? [
+                    ["main", "Main hand", data.mainHand], ["off", "Off hand", data.offHand]
+                ] : []
             ].map(([slot, name, item]) => ({
                 slot: `equipment:${slot}`,
                 name,
@@ -2182,6 +2279,7 @@
                 update: element => updateInventorySlot(element, item, name)
             })), descriptor => inventorySlot(descriptor.item, descriptor.name));
 
+            if (!locks.publishInventories) return;
             const inventory = ui.querySelector("#bpm-inventory-grid");
             syncSlotNodes(
                 inventory,
@@ -2283,7 +2381,7 @@
                     const existing = players.get(incoming.uuid);
                     const data = mergePlayerMotion(
                         existing?.data,
-                        incoming,
+                        stripLockedItems(incoming, locks),
                         existing?.sampledAt
                     );
                     if (existing
@@ -2303,10 +2401,10 @@
                     }
                 });
                 const inventoryView = ui.querySelector("#bpm-inventory-view");
-                if (panel.classList.contains("bpm-open") && !inventoryView.hidden) {
+                if (panel.classList.contains("bpm-open") && inventoryView && !inventoryView.hidden) {
                     const selected = players.get(selectedPlayerId)?.data;
                     if (selected) {
-                        ui.querySelector("#bpm-panel-title").textContent = `${selected.name}'s inventory`;
+                        ui.querySelector("#bpm-panel-title").textContent = inventoryTitle(selected);
                         renderInventory(selected);
                     } else {
                         closePanel();
@@ -2316,8 +2414,7 @@
 
             if (update.entities && settings.entities) {
                 const incomingEntities = new Set();
-                for (const data of Array.isArray(payload.entities) ? payload.entities : []) {
-                    if (!data?.uuid || !data?.type) continue;
+                for (const data of visibleEntities(payload.entities, settings)) {
                     incomingEntities.add(data.uuid);
                     const actor = entities.get(data.uuid);
                     if (actor) updateEntity(actor, data);
@@ -2553,7 +2650,7 @@
                 updateCounts();
             } else {
                 entities.forEach(actor => actor.root.visible = true);
-                if (changed === "entities") {
+                if (changed === "entities" || changed === "unloadedEntities") {
                     dueAt.entities = 0;
                     refresh();
                 }
