@@ -69,6 +69,7 @@
             armor: true,
             offlinePlayers: true,
             entities: true,
+            unloadedEntities: true,
             labels: true,
             playerVitals: false,
             realTimePlayers: true,
@@ -81,6 +82,9 @@
         settings.entityRefreshMs = normalizeInterval(settings.entityRefreshMs);
         return settings;
     };
+
+    const visibleEntities = (list, settings) => (Array.isArray(list) ? list : [])
+        .filter(data => data?.uuid && data?.type && (!data.unloaded || settings.unloadedEntities));
 
     const interpolationSpeed = (distance, interval) =>
         Math.max(0, distance) / Math.max(1, interval);
@@ -525,7 +529,8 @@
             resolveTextureReference,
             sampledHorizontalSpeed,
             syncSlotNodes,
-            splitId
+            splitId,
+            visibleEntities
         };
         return;
     }
@@ -622,6 +627,7 @@
                 ["armor", "Player armor", "Show equipped armor layers"],
                 ["offlinePlayers", "Offline players", "Keep logout positions in gray"],
                 ["entities", "Entities", "Show loaded non-player entities"],
+                ["unloadedEntities", "Unloaded entities", "Keep last known positions"],
                 ["labels", "Player labels", "Show skin, name, and held item"],
                 [
                     "playerVitals",
@@ -2076,6 +2082,10 @@
             actor.target.set(data.x, data.y, data.z);
             actor.targetYaw = -Three.MathUtils.degToRad(data.yaw || 0);
             actor.root.visible = settings.entities;
+            if (data.unloaded) {
+                actor.root.position.copy(actor.target);
+                actor.root.rotation.y = actor.targetYaw;
+            }
         }
 
         function removeEntity(actor) {
@@ -2161,7 +2171,10 @@
         function showEntityPopup(actor) {
             const data = actor.data;
             const label = data.customName || data.name || data.type;
-            const {shell, actions} = popupShell(label, data.type, data);
+            const subtitle = data.unloaded
+                ? `${data.type} - Unloaded - ${formatLastSeen(data.lastSeen)}`
+                : data.type;
+            const {shell, actions} = popupShell(label, subtitle, data);
             actions.append(popupButton("Center", () => centerOn(data)));
             openPopupAt(actor.root.position.clone().add(new Three.Vector3(0, data.height || 1, 0)), shell);
         }
@@ -2316,8 +2329,7 @@
 
             if (update.entities && settings.entities) {
                 const incomingEntities = new Set();
-                for (const data of Array.isArray(payload.entities) ? payload.entities : []) {
-                    if (!data?.uuid || !data?.type) continue;
+                for (const data of visibleEntities(payload.entities, settings)) {
                     incomingEntities.add(data.uuid);
                     const actor = entities.get(data.uuid);
                     if (actor) updateEntity(actor, data);
@@ -2553,7 +2565,7 @@
                 updateCounts();
             } else {
                 entities.forEach(actor => actor.root.visible = true);
-                if (changed === "entities") {
+                if (changed === "entities" || changed === "unloadedEntities") {
                     dueAt.entities = 0;
                     refresh();
                 }
