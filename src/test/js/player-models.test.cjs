@@ -20,6 +20,8 @@ const {
     entityModelKeys,
     entityTextureKeys,
     firstAnimationFrame,
+    geoModelGeometry,
+    geoModelKeys,
     grayscaleRgba,
     horizontalSpeed,
     inventoryOrder,
@@ -34,13 +36,16 @@ const {
     playerAnimationPose,
     playerDataUrl,
     playerLiveUrl,
+    playerLocks,
     playerSettings,
     playerVitals,
     playerVitalsText,
     resolveTextureReference,
     sampledHorizontalSpeed,
     syncSlotNodes,
-    splitId
+    splitId,
+    stripLockedItems,
+    visibleEntities
 } = global.__BPM_TEST_API__;
 assert.deepEqual(boxRegions(16, 16, 8, 12, 4), [
     [28, 20, 4, 12],
@@ -123,6 +128,23 @@ assert.equal(minecraftSkinUrl("https://example.com/texture/abcdef"), null);
 assert.equal(normalizeInterval(5000), 5000);
 assert.equal(normalizeInterval(0), 1000);
 assert.equal(playerSettings({}).realTimePlayers, true);
+assert.equal(playerSettings({}).unloadedEntities, true);
+assert.equal(playerSettings(null, {unloadedEntities: false}).unloadedEntities, false);
+const payloadEntities = [
+    {uuid: "a", type: "minecraft:cow"},
+    {uuid: "b", type: "minecraft:boat", unloaded: true, lastSeen: 1},
+    {uuid: "c"},
+    null
+];
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: true}).map(data => data.uuid),
+    ["a", "b"]
+);
+assert.deepEqual(
+    visibleEntities(payloadEntities, {unloadedEntities: false}).map(data => data.uuid),
+    ["a"]
+);
+assert.deepEqual(visibleEntities(undefined, {unloadedEntities: true}), []);
 const configuredSettings = playerSettings(
     {labels: false},
     {labels: true, realTimePlayers: false, playerRefreshMs: 5000}
@@ -134,6 +156,28 @@ assert.deepEqual(
         playerRefreshMs: configuredSettings.playerRefreshMs
     },
     {labels: false, realTimePlayers: false, playerRefreshMs: 5000}
+);
+assert.deepEqual(playerLocks(undefined), {
+    publishInventories: true,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.deepEqual(playerLocks({publishInventories: false, publishArmor: "no"}), {
+    publishInventories: false,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.equal(playerSettings({armor: true}, {armor: true}, {publishArmor: false}).armor, false);
+assert.equal(playerSettings({armor: true}, {}, {}).armor, true);
+const itemPlayer = {uuid: "u", inventory: [1], mainHand: {id: "a"}, offHand: {id: "b"}, armor: [1]};
+assert.equal(stripLockedItems(itemPlayer, playerLocks({})), itemPlayer);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishInventories: false, publishArmor: false})),
+    {uuid: "u", mainHand: {id: "a"}, offHand: {id: "b"}}
+);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishHeldItems: false})),
+    {uuid: "u", inventory: [1], armor: [1]}
 );
 assert.equal(interpolationSpeed(10, 1000), 0.01);
 assert.equal(interpolationSpeed(2, 1000), 0.002);
@@ -301,6 +345,86 @@ assert.deepEqual(
     entityTextureKeys("example:unknown_beast"),
     ["example:entity/unknown_beast/unknown_beast"]
 );
+assert.deepEqual(geoModelKeys("example:beast", {}), {
+    models: ["example:beast", "example:entity/beast"],
+    textures: ["example:entity/beast", "example:entity/beast/beast"]
+});
+assert.deepEqual(
+    geoModelKeys("example:beast", {"example:beast": {model: "example:mobs/beast", texture: "example:entity/beast_red"}}),
+    {
+        models: ["example:mobs/beast", "example:beast", "example:entity/beast"],
+        textures: ["example:entity/beast_red", "example:entity/beast", "example:entity/beast/beast"]
+    }
+);
+assert.deepEqual(geoModelKeys("not an id", {}), {models: [], textures: []});
+assert.equal(geoModelGeometry({}), null);
+assert.equal(geoModelGeometry({"minecraft:geometry": [{bones: [{name: "empty"}]}]}), null);
+assert.throws(() => geoModelGeometry({
+    "minecraft:geometry": [{bones: [{name: "orphan", parent: "missing", cubes: [{origin: [0, 0, 0], size: [1, 1, 1]}]}]}]
+}));
+const geoFixture = geoModelGeometry({
+    format_version: "1.12.0",
+    "minecraft:geometry": [{
+        description: {identifier: "geometry.fixture", texture_width: 64, texture_height: 32},
+        bones: [
+            {
+                name: "root",
+                pivot: [0, 0, 0],
+                cubes: [
+                    {origin: [0, 0, 0], size: [2, 4, 2], uv: [0, 0]},
+                    {origin: [4, 0, 0], size: [4, 2, 2], pivot: [4, 0, 0], rotation: [0, 90, 0], uv: [16, 0]}
+                ]
+            },
+            {
+                name: "arm",
+                parent: "root",
+                pivot: [0, 4, 0],
+                rotation: [0, 0, 90],
+                cubes: [{
+                    origin: [0, 4, 0],
+                    size: [4, 1, 1],
+                    uv: {
+                        north: {uv: [8, 0], uv_size: [4, 1]},
+                        up: {uv: [8, 2], uv_size: [4, 1], uv_rotation: 90}
+                    }
+                }]
+            }
+        ]
+    }]
+});
+const geoVertices = (start, count) => Array.from({length: count}, (_, offset) => [
+    ...geoFixture.positions.slice((start + offset) * 3, (start + offset) * 3 + 3),
+    ...geoFixture.uvs.slice((start + offset) * 2, (start + offset) * 2 + 2)
+]);
+const assertGeoVertices = (actual, expected) => {
+    assert.equal(actual.length, expected.length);
+    actual.forEach((vertex, index) => vertex.forEach((value, axis) => assert.ok(
+        Math.abs(value - expected[index][axis]) < 1e-9,
+        `vertex ${index} axis ${axis}: ${value} != ${expected[index][axis]}`
+    )));
+};
+const quadVertices = quad => [0, 1, 2, 0, 2, 3].map(index => quad[index]);
+assert.equal(geoFixture.positions.length, (36 + 36 + 12) * 3);
+assert.equal(geoFixture.uvs.length, (36 + 36 + 12) * 2);
+assertGeoVertices(geoVertices(0, 6), quadVertices([
+    [0.125, 0.25, -0.125, 0.09375, 0.9375],
+    [0.125, 0.25, 0, 0.0625, 0.9375],
+    [0.125, 0, 0, 0.0625, 0.8125],
+    [0.125, 0, -0.125, 0.09375, 0.8125]
+]));
+assertGeoVertices(geoVertices(36, 1), [[0.375, 0.125, 0.25, 0.375, 0.9375]]);
+assertGeoVertices(geoVertices(72, 6), quadVertices([
+    [0.0625, 0, 0, 0.1875, 1],
+    [0.0625, 0.25, 0, 0.125, 1],
+    [0, 0.25, 0, 0.125, 0.96875],
+    [0, 0, 0, 0.1875, 0.96875]
+]));
+assertGeoVertices(geoVertices(78, 6).map(vertex => vertex.slice(3)), quadVertices([
+    [0.125, 0.9375],
+    [0.125, 0.90625],
+    [0.1875, 0.90625],
+    [0.1875, 0.9375]
+]));
 assert.equal(normalizeResourceId("item/diamond_sword"), "minecraft:item/diamond_sword");
 assert.equal(normalizeResourceId("example:item/hammer"), "example:item/hammer");
 assert.equal(normalizeResourceId("../secret"), null);
