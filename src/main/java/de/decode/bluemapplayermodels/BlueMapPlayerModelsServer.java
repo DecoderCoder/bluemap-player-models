@@ -263,7 +263,9 @@ final class BlueMapPlayerModelsServer {
             source = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
         String script = "window.__blueMapPlayerModelsDefaults = "
-            + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n" + source;
+            + GSON.toJson(BlueMapPlayerModelsConfig.browserDefaults()) + ";\n"
+            + "window.__blueMapPlayerModelsLocks = "
+            + GSON.toJson(BlueMapPlayerModelsConfig.browserLocks()) + ";\n" + source;
         byte[] content = script.getBytes(StandardCharsets.UTF_8);
         String hash = HexFormat.of().formatHex(sha256().digest(content), 0, 8);
         String fileName = "player-models-" + WEB_ASSET_VERSION + "-" + hash + ".js";
@@ -460,23 +462,42 @@ final class BlueMapPlayerModelsServer {
         data.lastSeen = Files.getLastModifiedTime(file).toMillis();
         data.selectedSlot = Math.max(0, Math.min(8, tag.getInt("SelectedItemSlot")));
 
-        data.inventory = new ArrayList<>(Collections.nCopies(36, null));
+        boolean inventories = BlueMapPlayerModelsConfig.publishInventories();
+        boolean heldItems = BlueMapPlayerModelsConfig.publishHeldItems();
+        boolean armorItems = BlueMapPlayerModelsConfig.publishArmor();
+        List<ItemData> inventory = new ArrayList<>(Collections.nCopies(36, null));
         ItemData[] armor = new ItemData[4];
         var storedInventory = tag.getList("Inventory", Tag.TAG_COMPOUND);
         for (int index = 0; index < storedInventory.size(); index++) {
             CompoundTag stored = storedInventory.getCompound(index);
             int slot = stored.getByte("Slot") & 255;
+            boolean mainHandSlot = slot == data.selectedSlot;
+            boolean wanted = slot < inventory.size()
+                ? inventories || (heldItems && mainHandSlot)
+                : slot >= 100 && slot < 104
+                    ? armorItems
+                    : slot == 150 && heldItems;
+            if (!wanted) {
+                continue;
+            }
             ItemData value = storedItem(stored);
-            if (slot < data.inventory.size()) {
-                data.inventory.set(slot, value);
+            if (slot < inventory.size()) {
+                inventory.set(slot, value);
             } else if (slot >= 100 && slot < 104) {
                 armor[3 - (slot - 100)] = value;
             } else if (slot == 150) {
                 data.offHand = value;
             }
         }
-        data.armor = Arrays.asList(armor);
-        data.mainHand = data.inventory.get(data.selectedSlot);
+        if (armorItems) {
+            data.armor = Arrays.asList(armor);
+        }
+        if (heldItems) {
+            data.mainHand = inventory.get(data.selectedSlot);
+        }
+        if (inventories) {
+            data.inventory = inventory;
+        }
         return data;
     }
 
@@ -586,22 +607,28 @@ final class BlueMapPlayerModelsServer {
             && player.getUsedItemHand() == InteractionHand.MAIN_HAND;
         boolean usingOffHand = player.isUsingItem()
             && player.getUsedItemHand() == InteractionHand.OFF_HAND;
-        data.mainHand = item(player.getMainHandItem(), player, usingMainHand, true);
-        data.offHand = item(player.getOffhandItem(), player, usingOffHand, true);
-        data.armor = Arrays.asList(
-            item(player.getItemBySlot(EquipmentSlot.HEAD), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.CHEST), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.LEGS), player, false, false),
-            item(player.getItemBySlot(EquipmentSlot.FEET), player, false, false)
-        );
-        data.inventory = new ArrayList<>(player.getInventory().items.size());
-        for (int index = 0; index < player.getInventory().items.size(); index++) {
-            data.inventory.add(item(
-                player.getInventory().items.get(index),
-                player,
-                usingMainHand && index == data.selectedSlot,
-                index == data.selectedSlot
-            ));
+        if (BlueMapPlayerModelsConfig.publishHeldItems()) {
+            data.mainHand = item(player.getMainHandItem(), player, usingMainHand, true);
+            data.offHand = item(player.getOffhandItem(), player, usingOffHand, true);
+        }
+        if (BlueMapPlayerModelsConfig.publishArmor()) {
+            data.armor = Arrays.asList(
+                item(player.getItemBySlot(EquipmentSlot.HEAD), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.CHEST), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.LEGS), player, false, false),
+                item(player.getItemBySlot(EquipmentSlot.FEET), player, false, false)
+            );
+        }
+        if (BlueMapPlayerModelsConfig.publishInventories()) {
+            data.inventory = new ArrayList<>(player.getInventory().items.size());
+            for (int index = 0; index < player.getInventory().items.size(); index++) {
+                data.inventory.add(item(
+                    player.getInventory().items.get(index),
+                    player,
+                    usingMainHand && index == data.selectedSlot,
+                    index == data.selectedSlot
+                ));
+            }
         }
         players.put(player.getUUID(), data);
         cacheSkin(player.getUUID(), data.profileName, skin.uri());
@@ -1622,6 +1649,7 @@ final class BlueMapPlayerModelsServer {
                 player.health = null;
                 player.maxHealth = null;
                 player.foodLevel = null;
+                applyItemLocks(player);
                 String skinPrefix = SKIN_ASSET_ROOT + "/" + uuid + "-";
                 if (player.skin != null
                     && player.skin.startsWith(skinPrefix)
@@ -1642,6 +1670,20 @@ final class BlueMapPlayerModelsServer {
             }
         } catch (IOException | RuntimeException exception) {
             LOGGER.error("Failed to read {}", stateFile, exception);
+        }
+    }
+
+    /** Drops item data whose publication is disabled in the server config. */
+    private static void applyItemLocks(PlayerData player) {
+        if (!BlueMapPlayerModelsConfig.publishInventories()) {
+            player.inventory = null;
+        }
+        if (!BlueMapPlayerModelsConfig.publishHeldItems()) {
+            player.mainHand = null;
+            player.offHand = null;
+        }
+        if (!BlueMapPlayerModelsConfig.publishArmor()) {
+            player.armor = null;
         }
     }
 

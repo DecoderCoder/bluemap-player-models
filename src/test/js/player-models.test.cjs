@@ -34,13 +34,15 @@ const {
     playerAnimationPose,
     playerDataUrl,
     playerLiveUrl,
+    playerLocks,
     playerSettings,
     playerVitals,
     playerVitalsText,
     resolveTextureReference,
     sampledHorizontalSpeed,
     syncSlotNodes,
-    splitId
+    splitId,
+    stripLockedItems
 } = global.__BPM_TEST_API__;
 assert.deepEqual(boxRegions(16, 16, 8, 12, 4), [
     [28, 20, 4, 12],
@@ -134,6 +136,28 @@ assert.deepEqual(
         playerRefreshMs: configuredSettings.playerRefreshMs
     },
     {labels: false, realTimePlayers: false, playerRefreshMs: 5000}
+);
+assert.deepEqual(playerLocks(undefined), {
+    publishInventories: true,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.deepEqual(playerLocks({publishInventories: false, publishArmor: "no"}), {
+    publishInventories: false,
+    publishHeldItems: true,
+    publishArmor: true
+});
+assert.equal(playerSettings({armor: true}, {armor: true}, {publishArmor: false}).armor, false);
+assert.equal(playerSettings({armor: true}, {}, {}).armor, true);
+const itemPlayer = {uuid: "u", inventory: [1], mainHand: {id: "a"}, offHand: {id: "b"}, armor: [1]};
+assert.equal(stripLockedItems(itemPlayer, playerLocks({})), itemPlayer);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishInventories: false, publishArmor: false})),
+    {uuid: "u", mainHand: {id: "a"}, offHand: {id: "b"}}
+);
+assert.deepEqual(
+    stripLockedItems(itemPlayer, playerLocks({publishHeldItems: false})),
+    {uuid: "u", inventory: [1], armor: [1]}
 );
 assert.equal(interpolationSpeed(10, 1000), 0.01);
 assert.equal(interpolationSpeed(2, 1000), 0.002);

@@ -93,6 +93,17 @@ These are defaults, not locks: settings already saved in a visitor's browser
 take precedence. Clear that site's browser storage to apply new defaults to an
 existing visitor, and restart the server after changing the file.
 
+The `serverLocks` section holds `publishInventories`, `publishHeldItems`, and
+`publishArmor` (all `true` by default). Setting one to `false` keeps that data
+out of everything the add-on publishes, including logout and imported
+`playerdata` snapshots, and removes the matching UI: armor layers and their
+toggle, held-item icons, and the inventory panel. With inventories off but held
+items or armor on, the player popup offers an "Equipment" panel without the
+inventory grid; with all three off there is no panel. Locks are enforced by the
+server and cannot be overridden in the browser. Data previously saved for
+offline players is not published and is dropped from the saved state on the
+next start.
+
 ## BETA same-port live updates
 
 Real-time movement is enabled by default. Turn off the `BETA` switch in the
@@ -117,9 +128,9 @@ logs; ordinary BlueMap requests are unchanged.
 
 ## Privacy
 
-Complete inventories and online health/hunger values are included in the map's
-JSON asset so the browser can render them; they are not access-controlled
-separately from BlueMap. Do not deploy this add-on on a public map unless
+Complete inventories, held items, armor, and online health/hunger values are
+included in the map's JSON asset so the browser can render them; they are not
+access-controlled separately from BlueMap. Use `serverLocks` to withhold items. Do not deploy this add-on on a public map unless
 publishing this player data is intentional.
 
 The extracted vanilla, mod, and configured-pack client assets are also
